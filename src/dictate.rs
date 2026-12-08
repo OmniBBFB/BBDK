@@ -13,6 +13,44 @@ pub enum Mode<'a> {
     Chat(&'a str),
 }
 
+pub fn whatever_talk(python: &OsStr, config: Option<&OsStr>) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("bbdk whatever-talk requires a Windows desktop".into());
+    }
+    // Supply the bundled modules over stdin to stay within Windows' command-line limit.
+    let modules = [
+        ("worker", include_str!("../asr/worker.py")),
+        ("dictate", include_str!("../asr/dictate.py")),
+    ];
+    let payload = serde_json::to_vec(&modules).map_err(|e| e.to_string())?;
+    let mut child = Command::new(python)
+        .args([
+            "-X",
+            "utf8",
+            "-u",
+            "-c",
+            concat!(
+                "import json, sys, types\n",
+                "for name, source in json.load(sys.stdin):\n",
+                "    module = sys.modules[name] = types.ModuleType(name)\n",
+                "    exec(compile(source, name + '.py', 'exec'), module.__dict__)\n",
+                include_str!("../asr/talk.py")
+            ),
+        ])
+        .args(config)
+        .env("HF_HUB_OFFLINE", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("start Whatever Talk: {e}"))?;
+    let sent = child.stdin.take().expect("piped stdin").write_all(&payload);
+    let status = child.wait().map_err(|e| e.to_string())?;
+    sent.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("Whatever Talk exited with {status}"));
+    }
+    Ok(())
+}
+
 fn send_to_chat(thread: &str, text: &str) -> io::Result<()> {
     let mut bridge = Command::new("wsl.exe")
         .args([

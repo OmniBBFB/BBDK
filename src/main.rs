@@ -4,7 +4,7 @@ use bbdk::asr::LocalAsr;
 use std::{env, ffi::OsStr, path::Path, process::ExitCode};
 
 const USAGE: &str =
-    "usage: bbdk chat [thread-uuid] [--config <settings.json>]\n       bbdk dictate [--draft|--clipboard] [--config <settings.json>]\n       bbdk transcribe [--config <settings.json>] [--] <recording.wav> [more recordings...]\n       bbdk tts on|off|status\n       bbdk speak [--engine piper|cosyvoice3] [--speed factor] [--model voice.onnx] [--lexicon words.json] [--output reply.wav] <text|->";
+    "usage: bbdk chat [thread-uuid] [--config <settings.json>]\n       bbdk dictate [--draft|--clipboard] [--config <settings.json>]\n       bbdk whatever-talk [--config <settings.json>]\n       bbdk transcribe [--config <settings.json>] [--] <recording.wav> [more recordings...]\n       bbdk tts on|off|status\n       bbdk speak [--engine piper|cosyvoice3] [--speed factor] [--model voice.onnx] [--lexicon words.json] [--output reply.wav] <text|->";
 
 fn valid_thread_id(id: &str) -> bool {
     id.len() == 36
@@ -29,6 +29,20 @@ fn run() -> Result<ExitCode, String> {
     let command = args.next();
     let chat = command.as_deref() == Some(OsStr::new("chat"));
     let dictation = match command.as_deref() {
+        Some(cmd) if cmd == OsStr::new("whatever-talk") => {
+            let options = args.collect::<Vec<_>>();
+            let config = match options.as_slice() {
+                [] => None,
+                [flag] if flag == "--help" => {
+                    println!("bbdk whatever-talk [--config <settings.json>]\n按一下 Alt + X 开始实时转写，再按一下结束本段。Ctrl+C 退出。");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                [flag, path] if flag == "--config" => Some(path.as_os_str()),
+                _ => return Err(USAGE.into()),
+            };
+            dictate::whatever_talk(&python, config)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Some(cmd) if cmd == OsStr::new("speak") || cmd == OsStr::new("tts") => {
             let interpreter = env::var_os("BBDK_TTS_PYTHON").unwrap_or(python);
             let mut tts = std::process::Command::new(interpreter);

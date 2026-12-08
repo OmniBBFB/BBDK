@@ -72,21 +72,27 @@ class DictationSettings:
         return self.pattern.sub(lambda match: self.replacements[match.group()], text)
 
 
+def read_settings(path=None):
+    options = json.loads(Path(path).read_text(encoding="utf-8-sig")) if path is not None else {}
+    return DictationSettings(options)
+
+
+def load_model():
+    from faster_whisper import WhisperModel
+
+    return WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
+
+
 def main():
     started = perf_counter()
     try:
-        options = {}
-        if len(sys.argv) > 1:
-            options = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
-        settings = DictationSettings(options)
+        settings = read_settings(sys.argv[1] if len(sys.argv) > 1 else None)
     except (OSError, ValueError) as error:
         reply("error", f"Invalid ASR config: {error}")
         return 1
 
     try:
-        from faster_whisper import WhisperModel
-
-        model = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
+        model = load_model()
     except Exception as error:
         reply("error", f"Cannot load local Whisper small: {error}")
         return 1

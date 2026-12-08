@@ -3,7 +3,7 @@
 - 本地项目目录 `~/app/BBDK`
 - 正式名称待定，使用英文名
 - 单行文本与投递规则已实现，可用 `cargo test --offline` 验证。已接入 Windows 热键听写、整段文件转写和独立命令行 TTS。聊天模式把热键听写直发到指定工作机 Codex 会话，并在 Windows 用 CosyVoice 3 朗读回答。窗口键入与复制到剪贴板作为独立听写选项。
-- 创建于 2026-12-03，更新于 2026-12-08
+- 创建于 2026-12-03，更新于 2026-12-09
 - [2026-12-08 Windows 语音聊天验收记录](docs/testing/2026-12-08.md)
 
 ## 运行文件转写
@@ -30,6 +30,22 @@ cargo build --release
 ```
 
 看到“听写就绪”后，按住 **Alt + X**，看到“录音中”后对 Windows 默认输入设备说话。松开任一键结束本段录音，本机 Whisper small 识别整段语音，并在启动命令的终端显示一行文字。看到下一次“听写就绪”即可继续。识别期间的按键会被忽略，每段录音处理后删除。回到该终端按 **Ctrl+C** 退出。
+
+### Whatever Talk 长段实时转写
+
+在 Windows PowerShell 中运行新版可执行文件。若 `chat` 或 `dictate` 正在占用 Alt + X，先在对应终端按 Ctrl+C 退出。
+
+```powershell
+.\target\release\bbdk.exe whatever-talk
+```
+
+看到“Whatever Talk 就绪”后，**按一下 Alt + X 开始，再按一下结束**。松开按键即可继续说话，中途停顿仍算同一段。终端会更新当前草稿，已识别的片段会陆续另起一行。第二次按键停止收音，程序处理完尾音后输出整段定稿。再次看到就绪提示即可开始下一段。
+
+每段非空定稿写入标准输出，实时字幕和状态写入标准错误。可用 `--config <路径>` 指定识别语言、术语和纠错规则。例如，在 PowerShell 中运行以下命令即可边看字幕边保存定稿。
+
+```powershell
+cmd /d /c ".\target\release\bbdk.exe whatever-talk --config asr/dev-terms.example.json > talk.txt"
+```
 
 ### 在当前 Codex 会话做语音聊天
 
