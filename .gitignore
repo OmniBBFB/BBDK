@@ -32,3 +32,7 @@ __pycache__/
 .env.*
 !.env.example
 *.log
+
+# Keep test journals and development notes local. Publish changes and rationale in CHANGELOG.md.
+/docs/testing/
+/docs/local/

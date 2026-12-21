@@ -79,4 +79,4 @@ foreach ($mode in '--check-panes', '--smoke') {
 }
 ```
 
-相关实现见 [Windows 宿主](src/Workspace.cs)、[内嵌终端](src/Embedded.cs)、[语音预览](src/VoicePreview.cs)、[界面](app/ui.js) 和 [WSL 桥接](app/bridge.py)。开发取舍与实机结果见 [12 月 22 日联调记录](../docs/testing/2026-12-22.md)。
+相关实现见 [Windows 宿主](src/Workspace.cs)、[内嵌终端](src/Embedded.cs)、[语音预览](src/VoicePreview.cs)、[界面](app/ui.js) 和 [WSL 桥接](app/bridge.py)。功能变更与设计取舍见 [更新日志](../CHANGELOG.md)。
