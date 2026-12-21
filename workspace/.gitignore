@@ -1,0 +1,18 @@
+# Restored dependencies and their notices
+/*.dll
+/app/xterm.js
+/app/xterm.css
+/app/addon-fit.js
+/licenses/WebView2.txt
+/licenses/addon-fit.txt
+/licenses/xterm.txt
+/tests/node_modules/
+
+# Local builds, diagnostics and machine settings
+/Workspace.exe
+/Workspace.pdb
+/smoke.txt
+/smoke.png
+/panes.png
+/voice.json
+/app/voice.json

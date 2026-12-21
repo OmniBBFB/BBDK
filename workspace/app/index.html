@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+<title>Workspace</title>
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="style.css">
+<script defer src="xterm.js"></script>
+<script defer src="addon-fit.js"></script>
+<script defer src="ui.js"></script>
+</head>
+<body>
+<aside>
+<div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#8fe6bf"/><path d="M7 9v14l9-7V9zm11 7v7h7V9z" fill="#143329"/></svg>Workspace</div>
+<button class="primary" id="new" data-icon="plus">新建会话</button>
+<button id="next" data-icon="bell">待处理 <b id="count"></b><kbd>Alt N</kbd></button>
+<nav></nav>
+<section id="voicePreview" aria-label="语音输入" hidden>
+  <div class="previewHead">
+    <span id="voicePhase" data-icon="mic" role="status"><span></span></span>
+    <span id="voiceTimer"></span>
+    <button id="voiceExpand" aria-controls="voiceText" aria-expanded="false"></button>
+  </div>
+  <div id="voiceText" tabindex="0" aria-label="本段转写"></div>
+  <div class="previewFoot">
+    <button id="voiceLatest" data-icon="down" hidden>回到最新</button>
+    <span id="voiceHint"></span>
+  </div>
+</section>
+<button id="settings" data-icon="tune">连接设置</button>
+</aside>
+<main>
+<header><span id="crumb"></span><div id="layouts"></div></header>
+<section id="grid"></section>
+<section id="empty">
+<div class="welcome">
+<svg viewBox="0 0 160 106" width="155" fill="none" stroke-width="1.6">
+<path d="M12 47h136M12 60h136M12 73h136" stroke="#37433e" stroke-dasharray="2 6"/>
+<rect x="30" y="12" width="86" height="60" rx="7" fill="#1a2420" stroke="#45675a"/>
+<rect x="45" y="23" width="86" height="62" rx="7" fill="#20322b" stroke="#628975"/>
+<rect x="59" y="35" width="86" height="60" rx="7" fill="#19201d" stroke="#87d8b1"/>
+<path d="M59 49h86M71 62l7 6-7 6m11 0h13" stroke="#87d8b1" stroke-linecap="round"/>
+<circle cx="68" cy="42" r="1" stroke="#87d8b1"/><circle cx="74" cy="42" r="1" stroke="#87d8b1"/>
+</svg>
+<h1>打开第一个会话</h1>
+<p>连接工作机，或直接使用本地 WSL。</p>
+<div class="actions">
+<button data-kind="native" data-icon="code">Codex · Windows Terminal</button>
+<button data-kind="shell" data-icon="terminal">远程 Shell</button>
+<button data-kind="local" data-icon="pc">本地 WSL</button>
+</div>
+</div>
+</section>
+</main>
+<footer><span id="status"></span><span id="note"></span><button id="voice" disabled data-icon="mic"><span id="voiceName">BBDK 未接入</span><span id="voiceStatus"></span></button></footer>
+<dialog>
+<form>
+<div class="row"><strong id="title"></strong><button type="button" id="cancel" data-icon="x" title="取消"></button></div>
+<div id="creation">
+<label>类型<select id="kind"><option value="native">Codex · Windows Terminal</option><option value="codex">远程 Codex · Screen 兼容模式</option><option value="shell">远程 Shell</option><option value="local">本地 WSL</option></select></label>
+<label>会话名称<input id="name" maxlength="44" placeholder="留空自动命名"></label>
+</div>
+<div id="remote">
+<label>SSH 目标<input id="host" required spellcheck="false" placeholder="user@host"></label>
+<label>工作目录<input id="cwd" required spellcheck="false" placeholder="~"></label>
+</div>
+<p id="hint"></p>
+<button class="primary" id="submit"></button>
+</form>
+</dialog>
+</body>
+</html>

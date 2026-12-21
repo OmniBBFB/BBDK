@@ -1,0 +1,10 @@
+{
+  "name": "workspace-ui-tests",
+  "private": true,
+  "scripts": {
+    "test": "node verify-focus.cjs && node verify-preview.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.59.1"
+  }
+}

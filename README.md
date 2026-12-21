@@ -1,9 +1,19 @@
-# 个人语音键入与会话播音
+# BBDK 仓库 · Workspace 桌面客户端与语音服务
 
-- 本地项目目录 `~/app/BBDK`
-- 正式名称待定，使用英文名
-- 单行文本与投递规则已实现，可用 `cargo test --offline` 验证。已接入 Windows 热键听写、整段文件转写和独立命令行 TTS。BBDK 插件把语音送入指定的 Codex 会话，可在 Windows 上用 CosyVoice 3 播报单独撰写的短句。窗口键入与复制到剪贴板作为独立听写选项。
-- 创建于 2026-12-03，更新于 2026-12-22
+在 Windows 上打开 [Workspace](workspace/README.md)，可以管理多个远程 Codex 终端，切换到待处理的会话，并在左下角回看正在说的话。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
+
+## 产品方向与代码位置
+
+长期目标是让用户在桌面和 iPhone 上接续同一批会话。Workspace 提供桌面入口，BBDK 负责语音，agent-done 管理会话和任务状态，并通过远程服务连接手机。各组件可以独立运行和升级。**产品最终名称待定**，BBDK 目前沿用作仓库名和语音组件名。
+
+| 组件 | 当前代码与用法 |
+| --- | --- |
+| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Windows 宿主、内嵌终端、WSL 连接管理、语音预览和测试。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
+| BBDK 语音服务 | 仓库根目录的 [src/](src/)、[asr/](asr/)、[tts/](tts/)、[chat/](chat/) 和 [Codex 插件](plugins/bbdk/) 提供听写、处理、投递与播报。可[单独运行语音聊天](#在当前-codex-会话做语音聊天)。 |
+| agent-done、远程服务和 iPhone 客户端 | 现有代码仍在 [agent-done](https://github.com/OmniBBFB/agent-done)。Workspace 目前通过 SSH 使用其命令行接口，直连服务的聊天视图留待后续。 |
+
+## 开发和验收记录
+
 - [2026-12-22 Workspace 与 BBDK 开发和验收记录](docs/testing/2026-12-22.md)（分屏、固定会话、实时草稿与中文后处理）
 - [2026-12-21 Windows 语音聊天联调记录](docs/testing/2026-12-21.md)（录音取消、显卡加速、模型对比与播报）
 - [2026-12-08 Windows 语音聊天验收记录](docs/testing/2026-12-08.md)
@@ -205,11 +215,11 @@ Ctrl+C 可中止命令。长文本可从 UTF-8 标准输入经 `bbdk speak -` �
 
 ## 使用场景
 
-面向家中使用的个人桌面工具。首版按 Windows 宿主机设计，日常通过 Windows Terminal 进入 WSL，再经 SSH 使用工作机上的 Codex。也希望用同一个应用做语音模拟面试。公司环境暂缓。
+面向家中使用的个人桌面工具。可以由 Workspace 管理 WSL 和 SSH 连接，也可以在现有终端独立使用 BBDK。后续考虑用同一个应用做语音模拟面试。
 
-## 首版范围
+## 语音服务范围
 
-首版包含 Voquill 式语音键入和独立文本朗读，无前端页面。在工作机开发，在家中的 Windows 登录桌面运行，以 Windows Terminal 中的 WSL 和 SSH 会话为主要使用场景。
+语音服务在 Windows 登录桌面运行。命令行入口可独立使用，Workspace 通过本机共享内存展示语音状态和转写。
 
 | 能力 | 已确认的首版要求 |
 | --- | --- |
@@ -251,7 +261,7 @@ Codex 会话是交互界面。用户可以在会话中单独开启或关闭 TTS�
 | 首版平台 | 运行在家中的 Windows 登录桌面，WSL 和 SSH 沿用现有工作方式。 |
 | Codex 回复播音 | 2026-12-08 在 Windows 耳机上重听纯中文和中英混读后，用户认为 CosyVoice 3 的语流更连贯，选为产品默认 TTS 引擎。具体音色继续试听。CosyVoice 3 已在 Windows 独立验证，聊天播报使用 CosyVoice 3，独立 speak 命令保留 Piper 默认值，模型默认保持加载，手动关闭后释放显存。 |
 | 推理部署 | 语音键入使用多语言 Whisper small，回复播报使用 CosyVoice 3。两者在 Windows 本机独立运行，TTS 使用本机显卡。 |
-| 命名 | `BBDK` 是当前本地目录名。正式项目和仓库名待定，使用英文名，可以不含语音相关词。 |
+| 仓库归属 | 自 2026-12-22 起，Workspace 与语音代码在 BBDK 仓库一起维护。保留现有组件名，统一产品名称待定。 |
 
 ## 待决策与验证
 

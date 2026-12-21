@@ -1,0 +1,2 @@
+build.cmd text eol=crlf
+*.ico binary
