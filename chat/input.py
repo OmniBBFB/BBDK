@@ -5,12 +5,14 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import socket
 import subprocess
 import sys
-from uuid import UUID
+import time
+from uuid import UUID, uuid4
 
 
 def endpoint(thread):
@@ -73,21 +75,114 @@ def relay(thread):
             path.unlink(missing_ok=True)
 
 
+def replies():
+    return Path.home() / ".cache" / "bbdk-chat" / "replies"
+
+
+def owned(ticket, thread):
+    if not re.fullmatch(r"[0-9a-f]{32}", ticket.name) or ticket.is_symlink():
+        return False
+    marker = ticket / "thread"
+    try:
+        return marker.is_file() and not marker.is_symlink() and marker.read_bytes() == str(thread).encode()
+    except OSError:
+        return False
+
+
+def discard(ticket):
+    with contextlib.suppress(OSError):
+        (ticket / "speech.txt").unlink(missing_ok=True)
+        (ticket / "thread").unlink(missing_ok=True)
+        ticket.rmdir()
+
+
+def reserve(thread):
+    root = replies()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cutoff = time.time() - 86400
+    for old in root.iterdir():
+        with contextlib.suppress(OSError):
+            if old.lstat().st_mtime < cutoff and owned(old, thread):
+                discard(old)
+    ticket = root / uuid4().hex
+    ticket.mkdir(mode=0o700)
+    try:
+        (ticket / "thread").write_text(str(thread), encoding="ascii")
+    except OSError:
+        discard(ticket)
+        raise
+    return ticket
+
+
+@contextlib.contextmanager
+def connect_codex():
+    # Only the workstation uses WebSockets. Windows embeds this module in the WSL relay.
+    from websockets.exceptions import WebSocketException
+    from websockets.sync.client import unix_connect
+
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    path = home / "app-server-control" / "app-server-control.sock"
+    try:
+        with unix_connect(str(path), open_timeout=4, close_timeout=1, max_size=16 << 20) as client:
+            yield client
+    except WebSocketException as exc:
+        raise ConnectionError("Codex 本地连接中断") from exc
+
+
+def queue_voice(client, thread, ticket, text):
+    deadline = time.monotonic() + 18
+
+    def request(method, **params):
+        ident = uuid4().hex
+        client.send(json.dumps({"id": ident, "method": method, "params": params}))
+        while True:
+            message = json.loads(client.recv(timeout=max(0, deadline - time.monotonic())))
+            if message.get("id") != ident:
+                continue
+            if "error" in message:
+                raise RuntimeError(f"Codex 拒绝了 {method}")
+            return message["result"]
+
+    request("initialize", clientInfo={"name": "bbdk", "version": "0.2.0"},
+            capabilities={"experimentalApi": True})
+    client.send(json.dumps({"method": "initialized", "params": {}}))
+    info = request("thread/read", threadId=str(thread), includeTurns=False)["thread"]
+    catalog = request("skills/list", cwds=[info["cwd"]])
+    voice = next((s for entry in catalog["data"] for s in entry["skills"]
+                  if s["name"] == "bbdk:voice" and s.get("enabled", True)), None)
+    items = [{"type": "text", "text": text}]
+    if voice:
+        items.append({"type": "skill", "name": voice["name"], "path": voice["path"]})
+    result = request("thread/queue/add", threadId=str(thread), clientUserMessageId=ticket.name, input=items)
+    if result["queuedSubmission"]["clientUserMessageId"] != ticket.name:
+        raise RuntimeError("入队回执与本次语音不匹配")
+    detail = "已发送到 Codex 会话"
+    if not voice:
+        discard(ticket)
+        detail += "，语音技能未启用，本次仅发送原文"
+    if info.get("status", {}).get("type") == "notLoaded":
+        try:
+            request("thread/resume", threadId=str(thread), excludeTurns=True)
+        except Exception:
+            # The queue accepted it. A disconnected resume must not revoke the receipt.
+            detail += "，但未确认会话恢复，请核对队列"
+    return detail
+
+
 def enqueue(thread, text):
     if not isinstance(text, str) or not text.strip():
         return {"status": "error", "detail": "空转写未发送"}
     try:
-        result = subprocess.run(
-            ["codex", "queue", "--thread", str(thread), "--resume", "--message=" + text],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=20,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        ticket = reserve(thread)
+    except OSError as exc:
+        return {"status": "error", "detail": f"无法创建本次语音回复，转写未发送：{exc}"}
+    try:
+        with connect_codex() as client:
+            detail = queue_voice(client, thread, ticket, text)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError) as exc:
+        discard(ticket)
         return {"status": "error", "detail": f"无法确认投递状态，请核对 Codex 会话：{exc}"}
-    if result.returncode:
-        return {"status": "error", "detail": result.stderr.strip() or "Codex 未确认入队"}
-    if result.stderr.strip():
-        return {"status": "queued", "detail": "已进入会话队列，Codex 提示：" + result.stderr.strip()}
-    return {"status": "queued", "detail": "已发送到 Codex 会话"}
+    return {"status": "queued", "detail": detail}
 
 
 def serve(thread, ssh):

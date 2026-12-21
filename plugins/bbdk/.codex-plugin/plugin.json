@@ -1,0 +1,11 @@
+{
+  "name": "bbdk",
+  "version": "0.2.0",
+  "description": "BBDK 语音对话。接收本地听写，按需播报独立于屏幕回答的简短结论或问题。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "BBDK",
+    "shortDescription": "语音提问，按需听取一句简短回答。"
+  }
+}

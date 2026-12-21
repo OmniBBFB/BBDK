@@ -1,0 +1,6 @@
+interface:
+  display_name: "BBDK 语音对话"
+  short_description: "理解 BBDK 送来的语音转写，按需播报简短结论或澄清问题"
+
+policy:
+  allow_implicit_invocation: false

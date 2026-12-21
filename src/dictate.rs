@@ -18,10 +18,8 @@ pub fn whatever_talk(python: &OsStr, config: Option<&OsStr>) -> Result<(), Strin
         return Err("bbdk whatever-talk requires a Windows desktop".into());
     }
     // Supply the bundled modules over stdin to stay within Windows' command-line limit.
-    let modules = [
-        ("worker", include_str!("../asr/worker.py")),
-        ("dictate", include_str!("../asr/dictate.py")),
-    ];
+    let mut modules = bbdk::asr::ASR_MODULES.to_vec();
+    modules.push(("dictate", include_str!("../asr/dictate.py")));
     let payload = serde_json::to_vec(&modules).map_err(|e| e.to_string())?;
     let mut child = Command::new(python)
         .args([
@@ -30,10 +28,8 @@ pub fn whatever_talk(python: &OsStr, config: Option<&OsStr>) -> Result<(), Strin
             "-u",
             "-c",
             concat!(
-                "import json, sys, types\n",
-                "for name, source in json.load(sys.stdin):\n",
-                "    module = sys.modules[name] = types.ModuleType(name)\n",
-                "    exec(compile(source, name + '.py', 'exec'), module.__dict__)\n",
+                include_str!("../asr/bootstrap.py"),
+                "\n",
                 include_str!("../asr/talk.py")
             ),
         ])
@@ -89,12 +85,83 @@ fn send_to_chat(thread: &str, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn send_final(thread: &str, text: &str) -> &'static str {
+    if text.is_empty() {
+        return "empty";
+    }
+    if let Err(error) = send_to_chat(thread, text) {
+        eprintln!("本句未取得发送确认，请核对会话：{error}");
+        return "unconfirmed";
+    }
+    "sent"
+}
+
+fn live_chat(python: &OsStr, config: Option<&Path>, thread: &str) -> io::Result<()> {
+    let mut modules = bbdk::asr::ASR_MODULES.to_vec();
+    modules.push(("dictate", include_str!("../asr/dictate.py")));
+    modules.push(("talk", include_str!("../asr/talk.py")));
+    let mut child = Command::new(python)
+        .args([
+            "-X",
+            "utf8",
+            "-u",
+            "-c",
+            concat!(
+                include_str!("../asr/bootstrap.py"),
+                "\n",
+                include_str!("../asr/live_chat.py")
+            ),
+            thread,
+        ])
+        .args(config)
+        .env("HF_HUB_OFFLINE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ack = child.stdin.take().expect("piped stdin");
+    let lines = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let result = (|| -> io::Result<()> {
+        ack.write_all(&serde_json::to_vec(&modules)?)?;
+        ack.write_all(b"\n")?;
+        ack.flush()?;
+        for line in lines.lines() {
+            let raw: String = serde_json::from_str(&line?)?;
+            let text = bbdk::single_line(&raw);
+            if !text.is_empty() {
+                writeln!(io::stdout().lock(), "{text}")?;
+                io::stdout().flush()?;
+            }
+            let phase = send_final(thread, &text);
+            serde_json::to_writer(&mut ack, &(phase, text))?;
+            ack.write_all(b"\n")?;
+            ack.flush()?;
+        }
+        Ok(())
+    })();
+    drop(ack);
+    let status = child.wait()?;
+    result?;
+    if !status.success() {
+        return Err(io::Error::other(format!("live chat exited with {status}")));
+    }
+    Ok(())
+}
+
 pub fn run(python: &OsStr, config: Option<&Path>, mode: Mode<'_>) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("bbdk dictate requires a Windows desktop".into());
     }
     eprintln!("正在加载本机 Whisper small…");
-    let mut asr = LocalAsr::start_with_config(python, config).map_err(|e| e.to_string())?;
+    if let Mode::Chat(thread) = mode {
+        if std::env::var_os("BBDK_CHAT_PREVIEW").as_deref() == Some(OsStr::new("1")) {
+            return live_chat(python, config, thread).map_err(|e| e.to_string());
+        }
+    }
+    let mut asr = match mode {
+        Mode::Chat(_) => LocalAsr::start_chat(python, config),
+        _ => LocalAsr::start_with_config(python, config),
+    }
+    .map_err(|e| e.to_string())?;
     let mut capture = Command::new(python)
         .args(["-X", "utf8", "-u", "-c", include_str!("../asr/dictate.py")])
         .args(match mode {
@@ -153,11 +220,7 @@ fn transcribe_recordings(
             }
         };
         if let Mode::Chat(thread) = mode {
-            if !text.is_empty() {
-                if let Err(error) = send_to_chat(thread, &text) {
-                    eprintln!("本句未取得发送确认，请核对会话：{error}");
-                }
-            }
+            send_final(thread, &text);
         }
         if matches!(mode, Mode::Clipboard) {
             serde_json::to_writer(&mut *ack, &text)?;

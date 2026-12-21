@@ -2,8 +2,10 @@
 
 - 本地项目目录 `~/app/BBDK`
 - 正式名称待定，使用英文名
-- 单行文本与投递规则已实现，可用 `cargo test --offline` 验证。已接入 Windows 热键听写、整段文件转写和独立命令行 TTS。聊天模式把热键听写直发到指定工作机 Codex 会话，并在 Windows 用 CosyVoice 3 朗读回答。窗口键入与复制到剪贴板作为独立听写选项。
-- 创建于 2026-12-03，更新于 2026-12-09
+- 单行文本与投递规则已实现，可用 `cargo test --offline` 验证。已接入 Windows 热键听写、整段文件转写和独立命令行 TTS。BBDK 插件把语音送入指定的 Codex 会话，可在 Windows 上用 CosyVoice 3 播报单独撰写的短句。窗口键入与复制到剪贴板作为独立听写选项。
+- 创建于 2026-12-03，更新于 2026-12-22
+- [2026-12-22 Workspace 与 BBDK 开发和验收记录](docs/testing/2026-12-22.md)（分屏、固定会话、实时草稿与中文后处理）
+- [2026-12-21 Windows 语音聊天联调记录](docs/testing/2026-12-21.md)（录音取消、显卡加速、模型对比与播报）
 - [2026-12-08 Windows 语音聊天验收记录](docs/testing/2026-12-08.md)
 
 ## 运行文件转写
@@ -21,6 +23,33 @@ cargo build --release
 
 可以在命令末尾追加多个文件，标准输出按顺序每段一行，静音返回空行，错误写入标准错误并以非零状态退出。推理仅使用本机已缓存的多语言 small 权重。Rust 客户端通过标准输入输出调用本机 Python 子进程，同一进程内复用模型。当前基线使用 CPU INT8、自动语言识别和语音活动检测。工作机开发时可将 `BBDK_PYTHON` 设为对应环境的 Python 可执行文件，再运行 `cargo run -- transcribe 录音.wav`。
 
+### 用 NVIDIA 显卡加速转写
+
+从源码启动时，默认使用 CPU INT8。`BBDK_ASR_DEVICE=auto` 让聊天、听写、文件转写和 Whatever Talk 在启动时优先尝试 CUDA FP16。程序用一秒合成静音预热 Whisper small，确认能完成解码后再显示就绪。没有 CUDA 设备或初始化失败时，终端显示原因并改用 CPU。模型、语言检测、语音活动检测和正式录音的解码参数保持不变。
+
+家中 Windows 的 `bbdk.cmd chat` 已启用自动选择。在其他 Windows 环境复现时，先按上节安装并缓存模型。以下命令使用本次验证过的 CTranslate2 4.9.2 和独立的 cuBLAS 目录，只修改当前 PowerShell 会话的环境变量。
+
+```powershell
+& $env:BBDK_PYTHON -m pip install ctranslate2==4.9.2
+$libs = "$env:LOCALAPPDATA\bbdk\asr-cuda"
+& $env:BBDK_PYTHON -m pip install --target $libs --no-deps nvidia-cublas-cu12==12.9.1.4
+$env:PATH = "$libs\nvidia\cublas\bin;$env:PATH"
+$env:BBDK_ASR_DEVICE = "auto"
+.\target\release\bbdk.exe dictate
+```
+
+看到“ASR 使用 CUDA FP16”表示预热成功。显卡版会在进程运行期间占用显存。`tts off` 只关闭播报模型。要让识别也释放显存，退出当前听写或聊天进程，设置 `$env:BBDK_ASR_DEVICE = "cpu"` 后重新启动。运行中发生的转写错误会直接报告，程序不会自动重发。
+
+## Workspace 语音预览
+
+启动 `bbdk chat` 前设置 `$env:BBDK_CHAT_PREVIEW = "1"`，Workspace 会在左侧会话栏底部显示当前绑定会话的录音状态和转写。更改设置后需要重启聊天进程。未启用预览时，聊天仍按原流程在松键后转写。
+
+**分屏切换只移动键盘焦点。** Alt + H/J/K/L 分别切到左、下、上、右侧窗格，Alt + N 跳到下一条待处理会话。Alt + X 始终发往底栏标出的固定会话。点击底栏的 BBDK 可返回该会话。
+
+按住 **Alt + X** 说话。录音期间，Whisper 使用滚动窗口生成草稿，早期文字可能随上下文修正。向上滚动可以停在前文，点击「回到最新」继续跟随。录音时按 **C** 取消，草稿随即清空。松开热键后，同一个模型重新识别整段录音，只有非空定稿会交给会话。看到「发送未确认」时先核对会话，程序不会自动重发。
+
+预览通过 Windows 本地共享内存传递，按会话 UUID 区分。侧栏保留本段，下一次录音或退出聊天进程时清空。Workspace 不保存转写历史。底栏的「输入已连接」只表示 WSL 接收通道可用。
+
 ## Windows 热键听写
 
 在已部署 BBDK 的 Windows 登录桌面中打开 PowerShell，运行以下命令。也可以先按上节从源码安装并构建，然后运行 `.\target\release\bbdk.exe dictate`。两种方式均可用 `--config <路径>` 指定与文件转写相同的术语和语言配置。
@@ -30,6 +59,10 @@ cargo build --release
 ```
 
 看到“听写就绪”后，按住 **Alt + X**，看到“录音中”后对 Windows 默认输入设备说话。松开任一键结束本段录音，本机 Whisper small 识别整段语音，并在启动命令的终端显示一行文字。看到下一次“听写就绪”即可继续。识别期间的按键会被忽略，每段录音处理后删除。回到该终端按 **Ctrl+C** 退出。
+
+**取消本段**。使用 `chat` 或 `dictate` 时，看到“录音中”后，保持 **Alt + X** 按住，轻按一下 **C**。看到“已取消”就可以松开全部按键。程序会丢弃音频、清空预览草稿，不生成定稿、不发送，也不写入剪贴板。下一段照常按住 Alt + X 开始。若先松开 Alt 或 X，程序就会开始整段识别，此时按 C 无法撤回消息。
+
+程序只在录音时临时注册 Alt + C。如果其他应用已占用这个组合键，程序会提示冲突并跳过本段录音，以免误发。
 
 ### Whatever Talk 长段实时转写
 
@@ -49,13 +82,15 @@ cmd /d /c ".\target\release\bbdk.exe whatever-talk --config asr/dev-terms.exampl
 
 ### 在当前 Codex 会话做语音聊天
 
-Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机 Whisper small 将非空转写直接发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。收到最终回答后，Windows 用 CosyVoice 3 播放。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
+Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机 Whisper small 识别整段录音，BBDK 将非空定稿发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。Agent 可以另写一句话交给 CosyVoice 3，在本轮结束时播放。没有提交短句就保持安静。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
 
 在已部署的 Windows 上重新启动聊天：
 
 ```powershell
 & "$env:LOCALAPPDATA\bbdk\bbdk.cmd" chat
 ```
+
+录音中若想放弃本段，按住 **Alt + X** 不放，再按一下 **C**。等“已取消”提示出现后松开全部按键。
 
 启动脚本用 `BBDK_CHAT_THREAD` 指定默认会话，也可在命令末尾显式传入完整会话 UUID。Windows 听写终端显示识别文字与入队回执。通道失联时会提示核对会话，程序不会自动重发状态未确认的消息。Ctrl+C 退出。热键由当前运行模式独占。
 
@@ -67,7 +102,28 @@ Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机 Whis
 | `bbdk.cmd dictate --clipboard` | 将非空转写复制到系统剪贴板。 |
 | `bbdk.cmd dictate --draft` | 核对前台窗口、焦点控件和文字插入点后键入单行草稿。目标变化或无法核对时复制到剪贴板。由用户决定何时发送。 |
 
-**工作机服务**。直发和播报分别运行，使用同一个会话 UUID。在工作机的仓库根目录运行以下 Bash 命令。将 `THREAD_ID` 换成目标 Codex 会话 UUID，将 `WINDOWS_USER` 换成 Windows 用户目录名，并按实际设置调整 WSL 登录名和 SSH 控制套接字。切换绑定时同步更新 Windows 启动参数。Windows 使用默认 WSL 发行版及同一 WSL 用户。
+### 在工作机安装 BBDK 插件
+
+在 Linux 工作机的仓库根目录运行以下命令。需要 Python 3.11 以上、支持本地 app-server 结构化队列的 Codex CLI（已验证 0.179.0）和现有 Windows 语音服务。确保启动 Codex 的进程能在 PATH 中找到 `~/.local/bin`。插件不安装 Windows 模型，也不改变其他听写模式。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r chat/requirements.txt
+install -Dm755 plugins/bbdk/scripts/speak.py "$HOME/.local/bin/bbdk-speak"
+codex plugin marketplace add "$PWD"
+codex plugin add bbdk@bbdk-local
+codex plugin list --marketplace bbdk-local --json
+```
+
+安装后应显示 `bbdk@bbdk-local` 已启用。更新代码后重新安装命令和插件。从 0.1.0 升级时，请在两轮对话之间停掉旧服务，按下一节用虚拟环境重新启动输入服务。已使用虚拟环境的服务可通过 `systemctl --user restart bbdk-chat bbdk-chat-input` 加载新版脚本。
+
+- 语音消息正文只有本机生成的转写定稿。工作机通过独立的 `skill` 输入选择 `bbdk:voice`，通过 `clientUserMessageId` 关联请求。无需手动输入技能名或授权钩子。模型直接理解听写结果，识别明确的改口，遇到影响操作的重要歧义再问。键盘输入不会自动加载这套规则。
+- 模型可选择不说话，也可以在最终回答前调用一次 `speak(text)`。工具未加载时，可由 Agent 用 `bbdk-speak --current` 从标准输入接收口播。两种方式均由后台按会话匹配。短句通常只说结论、完成事项或一个待确认的问题。上限为单行 120 字，不接受表格、链接或代码块。完整文字照常显示。工具参数可能在 Codex 的调用记录中可见。
+- 播报器只在对应会话的顶层任务完成后读取本次短句。取消、没有短句、播放失败或重复完成事件都不会触发全文朗读。短句暂存于工作机的 `~/.cache/bbdk-chat/replies/` 私有请求目录，消费后删除。同一会话下次投递时清理超过 24 小时的残留请求。
+
+### 启动工作机服务
+
+直发和播报分别运行，使用同一个会话 UUID。在工作机的仓库根目录运行以下 Bash 命令。将 `THREAD_ID` 换成目标 Codex 会话 UUID，将 `WINDOWS_USER` 换成 Windows 用户目录名，并按实际设置调整 WSL 登录名和 SSH 控制套接字。切换绑定时同步更新 Windows 启动参数。Windows 使用默认 WSL 发行版及同一 WSL 用户。
 
 ```sh
 thread=THREAD_ID
@@ -75,13 +131,33 @@ wsl_user="$USER"
 repo="$PWD"
 ssh_args=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -S "$HOME/.ssh/wsl-dev-2222.sock" -p 2222 "$wsl_user@127.0.0.1")
 systemd-run --user --unit=bbdk-chat-input --collect -p Restart=on-failure -p RestartSec=3 \
-  /usr/bin/python3 -u "$repo/chat/input.py" serve "$thread" -- /usr/bin/ssh "${ssh_args[@]}"
+  "$repo/.venv/bin/python" -u "$repo/chat/input.py" serve "$thread" -- /usr/bin/ssh "${ssh_args[@]}"
 systemd-run --user --unit=bbdk-chat --collect \
   /usr/bin/python3 -u "$repo/chat/watch.py" "$thread" -- /usr/bin/ssh "${ssh_args[@]}" \
   'cd "/mnt/c/Users/WINDOWS_USER/AppData/Local/bbdk" && /mnt/c/Windows/System32/cmd.exe /d /c bbdk.cmd speak --engine cosyvoice3 -'
 ```
 
-输入服务在 WSL 建立当前用户专用的会话套接字，经现有 SSH 通道接收转写，调用工作机的 `codex queue --thread … --resume`。输出服务从会话日志当前位置起只播放新完成的最终回答，每轮一次。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
+输入服务在 WSL 建立当前用户专用的会话套接字，经现有 SSH 通道接收转写，通过本机 Codex 控制套接字调用 `thread/queue/add` 排队。语音技能被禁用时只投递转写定稿，该轮不播报。输出服务从会话日志当前位置开始，按请求号与会话配对，每轮最多播放一次独立短句。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
+
+### 可选的文本后处理
+
+在 Windows 上设置 `$env:BBDK_CHAT_POSTPROCESS = "1"` 后启动 `bbdk chat`，即可在发送给 Codex 之前处理文字。家中 Windows 的 `bbdk.cmd chat` 已默认启用。设为 `"0"` 并重启聊天进程可恢复原始转写。从源码直接启动时默认关闭。此开关与 `BBDK_CHAT_PREVIEW` 相互独立。
+
+录音时，草稿会转为简体、规范已有标点，并应用配置中的词典。松键后，BBDK 对整段录音重新识别，处理一次完整文字，按中文句式补充部分逗号、句号和问号。比如「你好能聽到嗎」会显示为「你好，能听到吗？」。长句可能漏断或误断。命令、路径和代码片段会尽量跳过补标点。侧栏已发送的内容与送给 Codex 的定稿一致。
+
+聊天配置显式指定 `"postprocess": false` 时会跳过处理。没有安装 OpenCC 或处理失败时，聊天会提示并回退到原始转写。`language`、`terms` 和词典目标词仍可作为识别参数或提示。
+
+`transcribe`、`dictate`（包括剪贴板和草稿）及 `whatever-talk` 可以使用同一份配置。首次启用完整处理时，在 BBDK 使用的 Python 环境中安装 OpenCC。未启用时不需要这个依赖。
+
+```powershell
+& $env:BBDK_PYTHON -m pip install opencc==1.4.2
+.\target\release\bbdk.exe transcribe --config asr/postprocess.example.json 录音.wav
+.\target\release\bbdk.exe dictate --clipboard --config asr/postprocess.example.json
+```
+
+`postprocess` 设为 `true` 后，先用 OpenCC 转简体，再把中文语境下已有的 `, . ! ?` 转成全角，最后执行 `replacements`。例如「減反轉換,書與糾錯?」会变成「简繁转换，术语纠错？」。词典的匹配项按转换后的文本填写。包含斜杠或反斜杠的非空白连续片段跳过简繁和标点转换。只有启用后处理的聊天定稿会额外补标点。整个流程在本机完成，不调用语言模型。
+
+设为 `false` 会跳过全部文本处理。省略此项时，普通听写沿用旧行为，只执行已有词典替换。
 
 ### 开发术语与错词纠正
 
@@ -96,7 +172,7 @@ systemd-run --user --unit=bbdk-chat --collect \
 
 ## 独立 TTS 朗读
 
-聊天播报使用 `bbdk speak --engine cosyvoice3 -`，从标准输入读取回复。独立运行 `speak` 时默认仍使用 Piper。CosyVoice 3 运行时需要 `runtime/cosyvoice-server.exe` 和对应 DLL，模型目录需要 `models/CosyVoice3-2512_F16.gguf` 和 `models/public-prompt.gguf`。默认根目录为 `%LOCALAPPDATA%\bbdk\cosyvoice3`，也可通过 `BBDK_COSY_HOME` 指向已有部署。当前 Windows 启动脚本指向之前试听 C 使用的本地模型及音色。启动聊天或首次播报时加载模型，空闲时继续驻留显存。工作机收到 Codex 最终回答后，Windows 按句合成。第一段就绪即开始播放，播放时预先合成下一段。引号跟随原句，较长的句子优先在自然停顿处分段。
+聊天播报使用 `bbdk speak --engine cosyvoice3 -`，从标准输入读取独立短句。独立运行 `speak` 时默认仍使用 Piper。CosyVoice 3 运行时需要 `runtime/cosyvoice-server.exe` 和对应 DLL，模型目录需要 `models/CosyVoice3-2512_F16.gguf` 和 `models/public-prompt.gguf`。默认根目录为 `%LOCALAPPDATA%\bbdk\cosyvoice3`，也可通过 `BBDK_COSY_HOME` 指向已有部署。当前 Windows 启动脚本指向之前试听 C 使用的本地模型及音色。启动聊天或首次播报时加载模型，空闲时继续驻留显存。本轮有播报请求时，任务结束后由 Windows 按句合成口播。第一段就绪即开始播放，播放时预先合成下一段。引号跟随原句，较长的句子优先在自然停顿处分段。
 
 Windows PowerShell 可随时控制聊天播报：
 
@@ -140,7 +216,7 @@ Ctrl+C 可中止命令。长文本可从 UTF-8 标准输入经 `bbdk speak -` �
 | 录音 | 使用现有外置耳机麦克风。按住热键录音，松键结束录音。 |
 | 转写 | 应用和多语言 Whisper small 模型均在 Windows 原生环境运行。松键后对整段录音执行一次 ASR。 |
 | 独立 TTS | 默认使用 Windows 本机的 CosyVoice 3 合成回复，可播放或导出 WAV。用户可独立启停 TTS 模型。 |
-| 聊天 | 松键后将非空 ASR 结果直接送入绑定的 Codex 会话，工作机生成回答后在 Windows 播报。 |
+| 聊天 | 松键后将非空定稿送入绑定的 Codex 会话，可在 Windows 播报单独撰写的摘要或问题。 |
 | 可选窗口键入的目标 | 按下热键时记录前台窗口、获得键盘焦点的控件和文字插入点。松键时核对，转写完成准备键入时再核对一次。 |
 | 可选草稿与复制 | 可单独复制转写。草稿模式两次核对都能确认目标与按键时一致，才在原插入点键入单行结果。目标变化或任一次无法可靠判断，就将单行结果复制到 Windows 系统剪贴板，留给用户手动粘贴。回车由用户按。 |
 | 转写准确度 | 优先识别中文夹英文的开发指令，保留项目名、代码标识符、路径和标点。可借鉴语言提示、用户词表和固定替换。AI 后处理以纠正错听为目标，写作润色暂缓。 |
@@ -162,7 +238,7 @@ Codex 会话是交互界面。用户可以在会话中单独开启或关闭 TTS�
 
 | 能力 | 需求 |
 | --- | --- |
-| 自动会话播音 | 已接入指定工作机会话的新回答，按回合去重。 |
+| 会话语音路由 | 目前固定绑定一条会话，按需播报独立短句。后续验证多会话切换和录音中切窗时的投递目标。 |
 | 模拟面试 | 能口头回答并听到下一问，保持多轮问答上下文。面试可独立启动，复用日常键入和播音使用的语音能力。 |
 
 长录音保存优先级较低。录中会议摘要、更多宿主系统和复杂界面可在首版之后再评估。
@@ -186,7 +262,7 @@ Codex 会话是交互界面。用户可以在会话中单独开启或关闭 TTS�
 | TTS 音色与播放 | 在 CosyVoice 3 上试听不同音色，比较中英混读和句间连贯性。用同一句回复比较首次加载与模型已就绪时的开播耗时。 |
 | 热键和输入目标检测 | 初版使用 Alt + X，实测耳机和按键手感后再决定是否调整。在记事本和 Windows Terminal 实测能否获取前台窗口、焦点控件、活动文字插入点和鼠标指针屏幕位置。键入判定依据是输入目标与文字插入点；单纯移动鼠标仍可键入。 |
 | 面试回合 | 确定模型调用位置、输入提交方式、问答流程和反馈形式。先验证一问一答能连续运行，再评估自动断句和打断。 |
-| Agent Done 接入 | 若要自动播工作机上现有 Codex 的答复，确认怎样取得指定会话的最终文本并传回 Windows，以及如何避免重复播报。 |
+| agent-done 接入 | Workspace 已通过 SSH 启动和查询终端会话。自研聊天视图直连服务、设备配对和授权流程待验证。 |
 | 项目名 | 候选包括 DeskKite、Knock Once、Corner Seat、By Turns、Small Favor。 |
 
 首版建议用同一组外置耳机录音对比原始转写、加入词表和应用替换规则后的输出，记录开发术语的完整拼写，以及松键到文字落地的冷启动和热启动耗时。用记事本及 Windows Terminal 内的 SSH 会话验证中文、英文标识符和路径，分别覆盖原地听写、只移动鼠标、在同一输入框移动插入点、切换终端标签页或窗格、推理期间切窗、应用无法提供插入点。核对直接键入与剪贴板两条路径，确认结果为单行且由用户按回车提交。三轮面试问答留作面试功能的验收。

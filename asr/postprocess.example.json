@@ -1,0 +1,7 @@
+{
+  "postprocess": true,
+  "replacements": {
+    "书与纠错": "术语纠错",
+    "减反转换": "简繁转换"
+  }
+}

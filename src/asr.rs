@@ -4,6 +4,11 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+pub const ASR_MODULES: [(&str, &str); 2] = [
+    ("postprocess", include_str!("../asr/postprocess.py")),
+    ("worker", include_str!("../asr/worker.py")),
+];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Reply {
@@ -24,17 +29,33 @@ impl LocalAsr {
     }
 
     pub fn start_with_config(python: &OsStr, config: Option<&Path>) -> io::Result<Self> {
-        let mut command = Command::new(python);
-        command.args(["-X", "utf8", "-u", "-c", include_str!("../asr/worker.py")]);
-        if let Some(path) = config {
-            command.arg(path);
-        }
-        let mut child = command
+        Self::launch(python, config, "worker.main()")
+    }
+
+    pub fn start_raw(python: &OsStr, config: Option<&Path>) -> io::Result<Self> {
+        Self::launch(python, config, "worker.main(raw=True)")
+    }
+
+    pub fn start_chat(python: &OsStr, config: Option<&Path>) -> io::Result<Self> {
+        Self::launch(python, config, "worker.main(chat=True)")
+    }
+
+    fn launch(python: &OsStr, config: Option<&Path>, entry: &'static str) -> io::Result<Self> {
+        let script = format!(
+            "{}\nimport worker\nsys.exit({entry})",
+            include_str!("../asr/bootstrap.py")
+        );
+        let mut child = Command::new(python)
+            .args(["-X", "utf8", "-u", "-c", &script])
+            .args(config)
             .env("HF_HUB_OFFLINE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| io::Error::new(e.kind(), format!("start {python:?}: {e}")))?;
+        let input = child.stdin.as_mut().expect("piped stdin");
+        input.write_all(&serde_json::to_vec(&ASR_MODULES)?)?;
+        input.write_all(b"\n")?;
         let mut worker = Self {
             output: BufReader::new(child.stdout.take().expect("piped stdout")),
             child,

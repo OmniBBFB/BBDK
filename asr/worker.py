@@ -1,10 +1,15 @@
 """Local batch ASR. Standard input and output carry one UTF-8 JSON message per line."""
 
 import json
-import re
+import os
 import sys
 from pathlib import Path
 from time import perf_counter
+
+if __package__:
+    from .postprocess import TextPostprocessor, punctuate_chinese
+else:
+    from postprocess import TextPostprocessor, punctuate_chinese
 
 
 def reply(kind, value):
@@ -21,10 +26,10 @@ def clean_term(value):
 
 
 class DictationSettings:
-    def __init__(self, options):
+    def __init__(self, options, *, raw=False, chat=False):
         if not isinstance(options, dict):
             raise ValueError("ASR config must be a JSON object")
-        unknown = options.keys() - {"language", "terms", "replacements", "timings"}
+        unknown = options.keys() - {"language", "terms", "replacements", "timings", "postprocess"}
         if unknown:
             raise ValueError(f"unknown config fields: {', '.join(sorted(unknown))}")
 
@@ -41,52 +46,97 @@ class DictationSettings:
         if not isinstance(terms, list) or not isinstance(rules, dict):
             raise ValueError("terms must be an array and replacements must be an object")
 
-        self.replacements = {}
+        replacements = {}
         for source, target in rules.items():
             source = clean_term(source)
-            if source in self.replacements:
+            if source in replacements:
                 raise ValueError(f"duplicate normalized replacement: {source}")
-            self.replacements[source] = clean_term(target)
+            replacements[source] = clean_term(target)
 
         vocabulary = {}
-        for term in [*terms, *self.replacements.values()]:
+        for term in [*terms, *replacements.values()]:
             term = clean_term(term)
             vocabulary.setdefault(term.casefold(), term)
         self.prompt = ", ".join(vocabulary.values()) or None
 
-        self.pattern = None
-        if self.replacements:
-            sources = sorted(self.replacements, key=len, reverse=True)
-            alternatives = "|".join(re.escape(source) for source in sources)
-            # Chinese prose can touch a term directly. Avoid matching fragments
-            # beside ASCII identifier characters, path separators or a namespace.
-            self.pattern = re.compile(
-                r"(?<![A-Za-z0-9_/\\.-])(?<!::)(?:"
-                + alternatives
-                + r")(?![A-Za-z0-9_/\\-]|::|\.[A-Za-z0-9_])"
-            )
+        # Legacy configs enable only their existing dictionary substitutions.
+        normalize = options.get("postprocess", False)
+        if not isinstance(normalize, bool):
+            raise ValueError("postprocess must be true or false")
+        self.correct = lambda text: text
+        self.punctuate = False
+        if raw or options.get("postprocess") is False:
+            return
+        if not chat:
+            self.correct = TextPostprocessor(replacements, normalize=normalize)
+        elif os.environ.get("BBDK_CHAT_POSTPROCESS") == "1":
+            try:
+                self.correct = TextPostprocessor(replacements, normalize=True)
+                self.punctuate = True
+            except (ValueError, OSError, RuntimeError) as error:
+                print(f"聊天后处理不可用，将发送原始转写：{error}", file=sys.stderr)
 
-    def correct(self, text):
-        if self.pattern is None:
+    def finalize(self, text):
+        if not self.punctuate:
+            return self.correct(text)
+        if not text.strip():
+            return ""
+        try:
+            return punctuate_chinese(self.correct(text))
+        except Exception as error:
+            print(f"聊天后处理失败，将发送原始转写：{error}", file=sys.stderr)
             return text
-        return self.pattern.sub(lambda match: self.replacements[match.group()], text)
 
 
-def read_settings(path=None):
+def read_settings(path=None, *, raw=False, chat=False):
     options = json.loads(Path(path).read_text(encoding="utf-8-sig")) if path is not None else {}
-    return DictationSettings(options)
+    return DictationSettings(options, raw=raw, chat=chat)
 
 
 def load_model():
     from faster_whisper import WhisperModel
 
+    device = os.environ.get("BBDK_ASR_DEVICE", "cpu").lower()
+    if device not in ("cpu", "auto"):
+        raise ValueError("BBDK_ASR_DEVICE must be cpu or auto")
+    if device == "auto":
+        try:
+            import ctranslate2
+            import numpy as np
+
+            if ctranslate2.get_cuda_device_count():
+                model = WhisperModel("small", device="cuda", compute_type="float16",
+                                     local_files_only=True)
+                # CUDA libraries can load lazily. Decode one second of silence before ready.
+                segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32),
+                                               vad_filter=False, temperature=0.0)
+                list(segments)
+                print("ASR 使用 CUDA FP16。", file=sys.stderr)
+                return model
+            print("ASR 未检测到 CUDA 设备，使用 CPU INT8。", file=sys.stderr)
+        except Exception as error:
+            print(f"ASR 显卡初始化失败，改用 CPU INT8。请检查 CUDA 运行库：{error}",
+                  file=sys.stderr)
     return WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
 
 
-def main():
+def transcribe(model, path, settings):
+    """Decode one recording without altering Whisper's text."""
+    with open(path, "rb") as audio:
+        segments, info = model.transcribe(
+            audio,
+            task="transcribe",
+            vad_filter=True,
+            language=settings.language,
+            initial_prompt=settings.prompt,
+        )
+        return "".join(segment.text for segment in segments), info
+
+
+def main(*, raw=False, chat=False):
     started = perf_counter()
     try:
-        settings = read_settings(sys.argv[1] if len(sys.argv) > 1 else None)
+        settings = read_settings(sys.argv[1] if len(sys.argv) > 1 else None, raw=raw, chat=chat)
     except (OSError, ValueError) as error:
         reply("error", f"Invalid ASR config: {error}")
         return 1
@@ -104,16 +154,8 @@ def main():
         try:
             path = json.loads(line)
             started = perf_counter()
-            with open(path, "rb") as audio:
-                segments, info = model.transcribe(
-                    audio,
-                    task="transcribe",
-                    vad_filter=True,
-                    language=settings.language,
-                    initial_prompt=settings.prompt,
-                )
-                text = "".join(segment.text for segment in segments)
-            result = settings.correct(text)
+            raw_text, info = transcribe(model, path, settings)
+            result = settings.finalize(raw_text)
             if settings.timings:
                 elapsed = (perf_counter() - started) * 1000
                 print(

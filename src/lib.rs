@@ -1,6 +1,6 @@
 pub mod asr;
 
-fn single_line(raw: &str) -> String {
+pub fn single_line(raw: &str) -> String {
     raw.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         .map(str::trim)
         .filter(|part| !part.is_empty())

@@ -13,8 +13,8 @@ import sounddevice as sd
 
 
 WM_HOTKEY = 0x0312
-HOTKEY_ID = 1
-VK_MENU, VK_X = 0x12, ord("X")  # VK_MENU is the Windows virtual key for Alt
+HOTKEY_ID, CANCEL_ID = 1, 2
+VK_MENU, VK_X, VK_C = 0x12, ord("X"), ord("C")  # VK_MENU is the Windows virtual key for Alt
 MOD_ALT, MOD_NOREPEAT = 0x0001, 0x4000
 
 
@@ -42,12 +42,18 @@ class Hotkey:
     def __exit__(self, *_):
         self.api.UnregisterHotKey(None, HOTKEY_ID)
 
-    def pop_press(self):
+    def pop_press(self, hotkey_id=HOTKEY_ID):
         msg = wintypes.MSG()
-        return bool(self.api.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, 1))
+        while self.api.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, 1):
+            if msg.wParam == hotkey_id:
+                return True
+        return False
+
+    def down(self, key):
+        return bool(self.api.GetAsyncKeyState(key) & 0x8000)
 
     def held(self):
-        return all(self.api.GetAsyncKeyState(key) & 0x8000 for key in (VK_X, VK_MENU))
+        return self.down(VK_X) and self.down(VK_MENU)
 
 
 
@@ -181,7 +187,7 @@ def copy_unicode(user32, text):
             kernel.GlobalFree(handle)
 
 
-def record_while_held(hotkey, rate, target, original):
+def record_while_held(hotkey, rate, target, original, *, on_tick=None):
     pcm = bytearray()
     errors = []
 
@@ -190,34 +196,53 @@ def record_while_held(hotkey, rate, target, original):
             errors.append(str(status))
         pcm.extend(data)
 
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
-                           blocksize=max(1, rate // 100), latency="low", callback=receive) as stream:
-        notice("录音中…")
-        while hotkey.held():
-            if not stream.active:
-                raise RuntimeError("麦克风已停止，请检查设备。")
-            time.sleep(0.01)
-        at_release = target.matches(original) if target else False
+    if not hotkey.api.RegisterHotKey(None, CANCEL_ID, MOD_ALT | MOD_NOREPEAT, VK_C):
+        raise RuntimeError("无法注册 Alt + C 取消键，本段未录音。")
+    try:
+        with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
+                               blocksize=max(1, rate // 100), latency="low", callback=receive) as stream:
+            notice("录音中…按 C 取消本段。")
+            while True:
+                held = hotkey.held()
+                # A quick C tap can already be queued when X or Alt is released.
+                if hotkey.pop_press(CANCEL_ID) or hotkey.down(VK_C):
+                    return None
+                if not held:
+                    break
+                if not stream.active:
+                    raise RuntimeError("麦克风已停止，请检查设备。")
+                if on_tick:
+                    on_tick(pcm)
+                time.sleep(0.01)
+            at_release = target.matches(original) if target else False
+    finally:
+        hotkey.api.UnregisterHotKey(None, CANCEL_ID)
     if errors:
         raise RuntimeError(f"录音不完整：{errors[0]}")
     return pcm, at_release
 
 
-def listen(hotkey, device_name, rate, directory, target=None, clipboard=False):
+def listen(hotkey, device_name, rate, directory, target=None, clipboard=False, *, live=None):
     recording = Path(directory) / "utterance.wav"
     while True:
         # Ignore presses made while ASR was busy. Each take needs a fresh press.
         while hotkey.pop_press():
             pass
-        notice(f"听写就绪 · {device_name} · 按住 Alt + X 说话，松开识别；Ctrl+C 退出。")
+        notice(f"听写就绪 · {device_name} · 按住 Alt + X 说话，按 C 取消，松开识别；Ctrl+C 退出。")
         while not (hotkey.pop_press() and hotkey.held()):
             time.sleep(0.015)
         original = target.snapshot() if target else None
         try:
-            pcm, at_release = record_while_held(hotkey, rate, target, original)
+            take = live.record(hotkey, rate) if live else record_while_held(hotkey, rate, target, original)
         except (sd.PortAudioError, RuntimeError) as error:
             notice(f"本次录音失败：{error}")
             continue
+        if take is None:
+            notice("已取消本段录音。")
+            while hotkey.down(VK_X) or hotkey.down(VK_C):
+                time.sleep(0.01)
+            continue
+        pcm, at_release = take
         if not pcm:
             notice("没有采集到音频，请重新按住热键。")
             continue
@@ -227,6 +252,10 @@ def listen(hotkey, device_name, rate, directory, target=None, clipboard=False):
                 wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
                 wav.writeframes(pcm)
             del pcm
+            if live:
+                if not live.deliver(recording):
+                    return
+                continue
             print(json.dumps(str(recording)), flush=True)
             ack = sys.stdin.readline()
             if not ack:
@@ -252,13 +281,15 @@ def listen(hotkey, device_name, rate, directory, target=None, clipboard=False):
             recording.unlink(missing_ok=True)
 
 
-def main():
+def main(*, live=None):
     with Hotkey() as hotkey, tempfile.TemporaryDirectory(prefix="bbdk-dictate-") as directory:
         device = sd.query_devices(kind="input")
         rate = int(device["default_samplerate"])
         sd.check_input_settings(channels=1, dtype="int16", samplerate=rate)
-        target = DraftTarget() if "--draft" in sys.argv[1:] else None
-        listen(hotkey, device["name"], rate, directory, target, "--clipboard" in sys.argv[1:])
+        target = DraftTarget() if not live and "--draft" in sys.argv[1:] else None
+        if live:
+            live.ready()
+        listen(hotkey, device["name"], rate, directory, target, "--clipboard" in sys.argv[1:], live=live)
 
 
 if __name__ == "__main__":

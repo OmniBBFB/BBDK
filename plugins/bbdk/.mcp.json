@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bbdk": {
+      "command": "bbdk-speak",
+      "args": ["--mcp"]
+    }
+  }
+}

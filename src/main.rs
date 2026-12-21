@@ -77,9 +77,9 @@ fn run() -> Result<ExitCode, String> {
         && args.peek().map(|s| s.as_os_str()) == Some(OsStr::new("--help"))
     {
         if chat {
-            println!("bbdk chat [thread-uuid] [--config <settings.json>]\n按住 Alt + X 说话，松开后发送到绑定的 Codex 会话。");
+            println!("bbdk chat [thread-uuid] [--config <settings.json>]\n按住 Alt + X 说话，录音中加按 C 取消本段，直接松开发送到绑定的 Codex 会话。");
         } else {
-            println!("bbdk dictate [--draft|--clipboard] [--config <settings.json>]\n按住 Alt + X 录音，松开识别。Ctrl+C 退出。");
+            println!("bbdk dictate [--draft|--clipboard] [--config <settings.json>]\n按住 Alt + X 录音，录音中加按 C 取消本段，直接松开识别。Ctrl+C 退出。");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -109,7 +109,9 @@ fn run() -> Result<ExitCode, String> {
             if !valid_thread_id(id) {
                 return Err("聊天需要完整的 Codex 会话 UUID".into());
             }
-            eprintln!("聊天已绑定会话 {id}。按住 Alt + X 说话，松开后直接发送。");
+            eprintln!(
+                "聊天已绑定会话 {id}。按住 Alt + X 说话，录音中加按 C 取消本段，直接松开发送。"
+            );
             if cfg!(windows) {
                 let interpreter = env::var_os("BBDK_TTS_PYTHON").unwrap_or_else(|| python.clone());
                 let warmup = std::process::Command::new(interpreter)
