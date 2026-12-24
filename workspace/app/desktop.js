@@ -6,6 +6,7 @@ const desktop = (() => {
   const api = window.__TAURI__;
   const windows = /Win/.test(navigator.platform);
   const mac = /Mac/.test(navigator.platform);
+  const linux = /Linux/.test(navigator.platform);
   let subscription, sequence = 0;
   const wsl = {wsl:'local', managed:'native', 'screen-codex':'codex', 'screen-shell':'shell'};
 
@@ -17,6 +18,26 @@ const desktop = (() => {
   async function send(message) {
     if (!(await subscription)) throw new Error('无法连接桌面组件');
     return api.core.invoke('helper_send', {message});
+  }
+  async function nativeAvailable() {
+    if (!linux || !(await subscription)) return false;
+    return api.core.invoke('native_available').catch(() => false);
+  }
+  function kitty({id,kind,host,cwd},onError) {
+    // A pane may be removed before its hidden child finishes embedding.
+    let closed=false, started=false;
+    const close=()=>api.core.invoke('native_close',{id}).catch(onError);
+    return {
+      async open() {
+        await api.core.invoke('native_open',{id,target:{kind,host,cwd}});
+        started=true;
+        if(closed)await close();
+      },
+      close() {
+        closed=true;
+        if(started)close();
+      }
+    };
   }
   function terminal(session, term, onExit, onError) {
     const {kind, host, cwd} = session;
@@ -62,7 +83,8 @@ const desktop = (() => {
     };
   }
   return {
-    windows, mac, listen, send, terminal,
+    windows, mac, linux, listen, send, terminal, nativeAvailable, kitty,
+    nativeLayout: layout => api.core.invoke('native_layout',{layout}),
     writeText: text => api.core.invoke('clipboard_write',{text}),
     readText: () => api.core.invoke('clipboard_read')
   };

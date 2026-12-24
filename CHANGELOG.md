@@ -4,6 +4,8 @@
 
 ### Workspace 与多会话
 
+- **在同一分屏使用 Kitty 和 xterm.js。** Linux 的本地终端与普通 SSH 会话可选用本机 Kitty，沿用个人配置。默认保持 xterm.js，Linux 优先使用已安装的 Iosevka Nerd Font。
+
 - **桌面版统一到 Tauri 2。** macOS、Windows 和 Linux 共用 Rust 宿主、xterm.js 6 和 Unicode 11 字宽规则。移除 C#、WinForms 和 Windows Terminal 控件。Windows 仍使用系统 WebView2 显示界面。原有安装和布局保留在各自目录。
 - **本地与远程终端。** 首次打开默认进入本地 Shell。SSH 使用本机配置，可直接启动远程 Codex。分屏支持拖动调宽。需要保留远程进程时可选 Screen。
 - **桌面直连 Codex。** 选择「直连聊天」配对 agent-done，就能新建会话、查看历史和发送消息。关闭聊天面板后，工作站保留会话。配对使用独立的设备身份，支持和终端并排显示。

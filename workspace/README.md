@@ -1,6 +1,6 @@
 # Workspace · 跨平台桌面客户端
 
-在一个窗口里打开本地终端、SSH、远程 Codex 和直连聊天，最多可分成四个窗格。Workspace 使用 Tauri 2 和 Rust，终端由 xterm.js 6 渲染。macOS 使用 WKWebView，Windows 使用 WebView2，Linux 使用 WebKitGTK。直连聊天由同包的 Go 客户端处理。Windows 上还可以连接 [BBDK 语音服务](../README.md)。
+在一个窗口里打开本地终端、SSH、远程 Codex 和直连聊天，最多可分成四个窗格。Workspace 使用 Tauri 2 和 Rust，默认用 xterm.js 6 显示终端。Linux 还可以在窗格里运行本机 Kitty。macOS 使用 WKWebView，Windows 使用 WebView2，Linux 使用 WebKitGTK。直连聊天由同包的 Go 客户端处理。Windows 上还可以连接 [BBDK 语音服务](../README.md)。
 
 ## 安装与首次启动
 
@@ -56,6 +56,18 @@ Windows 可用 `build.cmd`，仅生成免安装 ZIP 用 `build.cmd --portable-on
 [package.py](package.py) 调用 [restore.py](restore.py) 恢复固定版本的 xterm.js 6.0.0、Fit 0.11.0 和 Unicode11 0.9.0，并检验 SHA-256。用 `--cache 路径` 指定 npm 归档缓存。Rust 依赖由 `Cargo.lock` 固定。Tauri 只内嵌 [清单](tauri.conf.json) 选定的前端文件。开发时执行 `python3 restore.py`、`cargo run --locked` 即可测试终端。直连和 Windows 语音请使用完整包验证。
 
 ## 打开会话
+
+### 在分屏里使用 Kitty
+
+1. 在 Linux 安装支持 `--start-as=hidden` 的 Kitty（已验证 0.50.0），把 `kitty` 放在桌面会话的 `PATH` 或 `~/.local/bin/` 中。Workspace 和 Kitty 需要连接到同一台 X11 服务器。使用 Wayland 桌面时需要 XWayland。
+2. 点「新建会话」，选择本地终端、SSH 远程 Shell 或 SSH 远程 Codex，在「窗格终端」里选择「Kitty · 使用本机配置」。新建终端默认使用 xterm.js。已有面板重连时保留各自的选择。
+3. 点右上角的「左右分屏」。两个窗格可以分别使用 xterm.js 和 Kitty。Kitty 读取本机配置，字体、颜色、复制粘贴等快捷键由 Kitty 提供。Alt + H/J/K/L 和 Alt + N 用于 Workspace 的窗格和待处理任务导航。
+
+内嵌时由 Workspace 控制窗口大小、启动会话和位置，忽略 Kitty 的启动会话文件和上次窗口大小。每个 Kitty 窗格有独立进程。隐藏窗格会保留进程，移除面板或退出 Workspace 会关闭对应终端。请先保存工作。切换终端类型需要新建会话。直连聊天、Screen 和 Windows 的 WSL 入口沿用原来的处理方式。
+
+Linux 有可执行的 Kitty 和 `DISPLAY` 时，Workspace 默认优先使用 X11。显式指定的 `GDK_BACKEND` 仍然生效。在纯 Wayland、强制 `GDK_BACKEND=wayland`、缺少 Kitty、macOS 或 Windows 环境下，新建终端使用 xterm.js。已保存的 Kitty 窗格若无法使用内嵌功能，点击重连时可以选择改用 xterm.js。
+
+### 会话类型
 
 直连聊天和终端可以并排。选择「SSH 连接」，填写本机 OpenSSH 能访问的别名或 `user@host` 及工作目录。远程 Shell 需要远端提供兼容 POSIX 的 Shell。Codex 还需远端登录环境能找到 `codex`。Windows 的普通 SSH 使用 Windows OpenSSH，WSL 和兼容会话使用默认 WSL 发行版中的配置。
 

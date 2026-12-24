@@ -1,0 +1,120 @@
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
+const path = require('node:path');
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    const page = await browser.newPage({ viewport: {width: 1140, height: 740} });
+    page.setDefaultTimeout(3500);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(require('./tauri.cjs'), 'Linux x86_64');
+    await page.goto(pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname,'../app/index.html'))).href);
+    const commands = op => page.evaluate(op => calls.filter(m => m.op === op), op);
+    const native = () => commands('native_open');
+    const latest = () => page.evaluate(() => calls.filter(m => m.op === 'native_layout').at(-1)?.layout);
+    const focused = () => page.evaluate(() => calls.filter(m => m.op === 'native_layout' && m.layout.focus).at(-1)?.layout.focus);
+    const emit = message => page.evaluate(m => window.emit(m), message);
+    const bar = title => page.locator('article.current button[title="' + title + '"]');
+    assert.match(await page.evaluate(()=>views.get(data.active).term.options.fontFamily),/^"Iosevka Nerd Font"/);
+    await page.click('#new');
+    assert(!await page.isVisible('#renderer'));
+    await page.click('#cancel');
+    await page.evaluate(()=>sessionStorage.setItem('native','yes'));
+    await page.reload();
+    await page.click('#new');
+    await page.waitForSelector('#renderer');
+    assert.equal(await page.inputValue('#renderer'),'xterm');
+    for (const kind of ['screen-shell','screen-codex','chat']) {
+      await page.selectOption('#kind',kind);
+      assert(!await page.isVisible('#renderer'));
+    }
+    assert.deepEqual(await native(),[]);
+    await page.selectOption('#kind','local');
+    await page.selectOption('#renderer','kitty');
+    await page.click('#submit');
+    const [local]=await native();
+    assert.equal(local.target.kind,'local');
+    assert.match(local.id,/^[a-f0-9]{12}$/);
+    assert.deepEqual(await commands('open_pty'),[]);
+    assert(!await page.locator('article.current .xterm').count());
+    assert(!await bar('复制选区').count());
+    assert(!await bar('粘贴').count());
+    assert.match(await page.locator('article.current .bar').innerText(),/Kitty/);
+    assert.equal(await focused(),local.id);
+    await page.click('#layouts button:nth-child(2)');
+    const rect=page.locator('article.current .term');
+    const bounds=await rect.boundingBox();
+    const layout=await latest();
+    assert.equal(layout.width,1140);
+    assert.equal(layout.height,740);
+    assert.deepEqual(layout.panes,[{id:local.id,...bounds}]);
+    await page.click('#toggle');
+    await page.waitForFunction(w=>calls.filter(m=>m.op==='native_layout').at(-1).layout.panes[0].width>w,bounds.width);
+    await page.click('#toggle');
+    await page.setViewportSize({width:1080,height:720});
+    await page.waitForFunction(()=>calls.filter(m=>m.op==='native_layout').at(-1).layout.width===1080);
+    await emit({op:'nativeKey',id:local.id,code:'KeyL'});
+    assert.equal(await focused(),'web');
+    assert.notEqual(await page.evaluate(()=>data.active),local.id);
+    await page.click('#layouts button:first-child');
+    assert.deepEqual((await latest()).panes,[]);
+    await page.click('#layouts button:nth-child(2)');
+    const before=(await commands('native_layout')).length;
+    await emit({op:'nativeFocus',id:local.id});
+    await emit({op:'nativeFocus',id:local.id});
+    assert.equal(await page.evaluate(()=>data.active),local.id);
+    assert(!(await commands('native_layout')).slice(before).some(c=>c.layout.focus));
+    await page.locator('article:not(.current):visible .term').click();
+    await bar('重新连接').click();
+    assert.equal(await focused(),'web');
+    await page.keyboard.press('Alt+l');
+    assert.equal(await focused(),local.id);
+    // Browser key delivery may race X11 focus, so never leave the old PTY's textarea focused.
+    await page.keyboard.press('b');
+    assert.deepEqual(await commands('input_pty'),[]);
+    for(const [btn,close] of [['#settings','#cancel'],['article.current [title="重命名"]','#question button[type=button]']]) {
+      await page.click(btn);
+      assert.deepEqual((await latest()).panes,[]);
+      assert.equal(await focused(),'web');
+      await page.click(close);
+      await page.waitForFunction(id=>calls.filter(m=>m.op==='native_layout'&&m.layout.focus).at(-1).layout.focus===id,local.id);
+    }
+    await emit({op:'nativeExit',id:local.id,detail:'Kitty 已退出'});
+    await page.locator('article.current .error').filter({hasText:'Kitty 已退出'}).waitFor();
+    await bar('重新连接').click();
+    assert.equal((await native()).at(-1).id,local.id);
+    await bar('移除会话').click();
+    await page.click('#question .primary');
+    await page.waitForFunction(()=>calls.some(c=>c.op==='native_close'));
+    assert.equal((await commands('native_close'))[0].id,local.id);
+    for (const kind of ['ssh','codex']) {
+      await page.click('#ssh');
+      assert.equal(await page.inputValue('#renderer'),'xterm');
+      await page.selectOption('#kind',kind);
+      await page.selectOption('#renderer','kitty');
+      await page.fill('#host','dev@work');
+      await page.fill('#cwd','~/work tree');
+      await page.click('#submit');
+      assert.deepEqual((await native()).at(-1).target,{kind,host:'dev@work',cwd:'~/work tree'});
+    }
+    assert.equal((await commands('open_pty')).length,1);
+    await page.reload();
+    assert.deepEqual(await native(),[]);
+    await bar('重新连接').click();
+    assert.equal((await native())[0].target.kind,'codex');
+    await page.evaluate(()=>sessionStorage.removeItem('native'));
+    await page.reload();
+    await bar('重新连接').click();
+    await page.waitForSelector('#question[open]');
+    assert.deepEqual(await native(),[]);
+    assert.deepEqual(await commands('open_pty'),[]);
+    await page.click('#question .primary');
+    await page.waitForFunction(()=>calls.some(m=>m.op==='open_pty'));
+    assert.equal((await commands('open_pty'))[0].target.kind,'codex');
+    assert.deepEqual(errors,[]);
+    console.log('PASS embedded Kitty, mixed layout, visibility, focus, modal cover, reconnect, explicit fallback and disposal');
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});

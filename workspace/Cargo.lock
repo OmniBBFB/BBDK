@@ -3970,13 +3970,16 @@ name = "workspace"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "gdk",
  "portable-pty",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "uuid",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

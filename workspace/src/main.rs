@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod helpers;
+#[cfg(target_os = "linux")]
+mod native;
 mod target;
 #[cfg(windows)]
 mod win;
@@ -197,7 +199,15 @@ fn trusted(url: &tauri::Url) -> bool {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+fn native_available() -> bool {
+    false
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    native::prepare();
     #[cfg(windows)]
     if !win::first_instance() {
         return;
@@ -205,10 +215,12 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let config = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, config)?
+            let _window = tauri::WebviewWindowBuilder::from_config(app, config)?
                 .on_navigation(trusted)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(target_os = "linux")]
+            app.manage(native::Host::new(&_window));
             Ok(())
         })
         .manage(helpers::Helpers::default())
@@ -216,6 +228,16 @@ fn main() {
         .manage(Clipboard::default())
         .invoke_handler(tauri::generate_handler![
             helpers::helper_send,
+            #[cfg(not(target_os = "linux"))]
+            native_available,
+            #[cfg(target_os = "linux")]
+            native::native_available,
+            #[cfg(target_os = "linux")]
+            native::native_open,
+            #[cfg(target_os = "linux")]
+            native::native_close,
+            #[cfg(target_os = "linux")]
+            native::native_layout,
             open_pty,
             input_pty,
             ack_pty,
@@ -226,6 +248,8 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(target_os = "linux")]
+                window.state::<native::Host>().shutdown();
                 window.state::<helpers::Helpers>().shutdown();
                 let sessions = window.state::<Sessions>();
                 let old = std::mem::take(&mut *sessions.lock().unwrap());

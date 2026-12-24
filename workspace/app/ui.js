@@ -76,7 +76,7 @@ function ask(title,details,value) {
   prompt.querySelector('button[type=button]').onclick=()=>prompt.close();
   return new Promise(resolve=>{
     prompt.onclose=()=>resolve(prompt.returnValue==='ok'?(input.hidden?true:input.value.trim()):false);
-    prompt.showModal();
+    showModal(prompt);
     if(!input.hidden)input.select();
   });
 }
@@ -181,9 +181,44 @@ $('#voice').onclick=()=>{
 function fit(v) {
   if(v.term && !v.el.hidden && v.container.clientWidth>40 && v.container.clientHeight>35)v.fit.fit();
 }
+const supportsKitty = kind => ['local','ssh','codex'].includes(kind);
+
+// X11 children are above the whole WebView. Only expose the visible terminal
+// areas and unmap every child while any HTML dialog covers the grid.
+function nativeLayout(focus=null) {
+  const live=[...views.values()].filter(v=>v.kitty&&v.phase==='终端活动中');
+  if(!live.length)return;
+  const panes=[];
+  if(!$('dialog[open]')&&!document.hidden){
+    for(const v of live){
+      if(v.el.hidden)continue;
+      const {x,y,width,height}=v.container.getBoundingClientRect();
+      if(width>0&&height>0)panes.push({id:v.session.id,x,y,width,height});
+    }
+  }
+  if(focus&&!panes.some(p=>p.id===focus))focus='web';
+  desktop.nativeLayout({width:innerWidth,height:innerHeight,panes,focus}).catch(e=>notice(String(e)));
+}
+function showModal(modal){
+  modal.showModal();
+  nativeLayout('web');
+}
+function refocus(){
+  if($('dialog[open]'))return;
+  views.get(data.active)?.term?.focus();
+  nativeLayout(data.active);
+}
+document.addEventListener('pointerdown',()=>nativeLayout('web'),true);
+document.addEventListener('focusin',event=>{
+  if(event.target.matches('input,textarea,select'))nativeLayout('web');
+});
+document.addEventListener('visibilitychange',()=>nativeLayout());
+window.addEventListener('resize',()=>nativeLayout());
+
 function terminal(container) {
   const term=new Terminal({
-    allowProposedApi:true, fontFamily:'Menlo, Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace',
+    allowProposedApi:true,
+    fontFamily:(desktop.linux?'"Iosevka Nerd Font", ':'')+'Menlo, Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace',
     fontSize:14,lineHeight:1.15,scrollback:5000,cursorBlink:true,
     theme:{background:'#151816',foreground:'#e2ebe6',cursor:'#8fe6bf',selectionBackground:'#406f59',green:'#8fe6bf',blue:'#8bbef2'},
   });
@@ -201,16 +236,18 @@ async function start(s) {
   v.phase='正在连接';
   v.error.hidden=true;
   s.wait=false;
-  v.term.reset();
+  v.term?.reset();
   fit(v);
-  const connection=desktop.terminal(s,v.term,()=>exit(s),e=>notice(String(e)));
+  const onError=e=>notice(String(e));
+  const connection=v.kitty?desktop.kitty(s,onError):desktop.terminal(s,v.term,()=>exit(s),onError);
   v.connection=connection;
   refresh();
   try{
     await connection.open();
     if(views.get(s.id)!==v || v.connection!==connection)return;
     v.phase='终端活动中';
-    connection.resize();
+    if(v.kitty)nativeLayout(data.active===s.id?s.id:null);
+    else connection.resize();
     refresh();
   }catch(error){
     if(views.get(s.id)===v && v.connection===connection)exit(s,String(error));
@@ -263,6 +300,13 @@ desktop.listen(message=>{
   if(!s||s.kind==='chat') return;
   const v=views.get(id);
   if(!v.connection)return;
+  if(v.kitty){
+    if(op==='nativeExit')return exit(s,detail);
+    if(v.el.hidden||$('dialog[open]'))return;
+    if(op==='nativeFocus'&&id!==data.active)select(id,false);
+    if(op==='nativeKey'&&id===data.active)paneKey(message.code);
+    return;
+  }
   if(op==='exit')return exit(s,detail);
   if(op==='agentState'&&s.kind==='managed'){
     const {phase,pending,thread}=message;
@@ -278,13 +322,27 @@ desktop.listen(message=>{
   }
   if(op==='output')v.term.write(Uint8Array.from(atob(bytes),c=>c.charCodeAt(0)));
 });
+const available=desktop.nativeAvailable();
+async function reconnectPane(v) {
+  const s=v.session;
+  if(v.kitty&&!(await available)){
+    if(!await ask('无法使用 Kitty','当前环境不支持内嵌 Kitty。要将此窗格改用 xterm.js 并重新连接吗？'))return;
+    delete s.renderer;
+    v.dispose();
+    createView(s);
+  }
+  select(s.id);
+  start(s);
+}
 function createView(s) {
+  const kitty=s.renderer==='kitty'&&supportsKitty(s.kind);
   const direct=s.kind==='chat', screen=s.kind.startsWith('screen-');
   const el=add(grid,'article');
   const bar=add(el,'div','bar');
   const dot=add(bar,'i','dot');
   const label=add(bar,'span','ellipsis',s.name);
   label.title=title(s)+(direct?' · '+s.thread:screen?' · ws-'+s.id:'');
+  if(kitty)add(bar,'span','renderer','Kitty');
   action(bar,'edit','重命名',async()=>{
     const name=await ask('重命名会话','',s.name);
     if(name){label.textContent=s.name=name.slice(0,44);refresh()}
@@ -308,12 +366,12 @@ function createView(s) {
       }
     } catch {notice('系统剪贴板不可用')}
   }
-  if(!direct){
+  if(!direct&&!kitty){
     action(bar,'copy','复制选区',()=>clipboard(true));
     action(bar,'paste','粘贴',()=>clipboard(false));
   }
   const flag=action(bar,'flag','切换待处理标记',()=>{s.wait=!s.wait;refresh()});
-  const reconnect=action(bar,'reconnect',direct?'刷新聊天':'重新连接',()=>{select(s.id);start(s)});
+  const reconnect=action(bar,'reconnect',direct?'刷新聊天':'重新连接',()=>reconnectPane(v));
   action(bar,'x','移除会话',async()=>{
     const warning=direct?'未发送的内容会丢失。工作站会话仍然保留。':
       s.voiceThread?'将断开 SSH。BBDK 仍固定绑定该会话，可从底栏重新打开。':
@@ -321,25 +379,29 @@ function createView(s) {
       '连接将断开，正在运行的命令可能中止。';
     if(!await ask('移除「'+s.name+'」？',warning))return;
     if(s.voiceThread)data.removedVoice=s.voiceThread;
-    v.connection?.close();
-    observer.disconnect();
-    term?.dispose();
-    el.remove();
-    views.delete(s.id);
+    v.dispose();
     sessions.splice(sessions.indexOf(s),1);
     data.visible=data.visible.filter(id=>id!==s.id);
     if(data.active===s.id)data.active=data.visible[0]||sessions[0]?.id||null;
-    layout();
+    layout(true);
   });
   const error=add(el,'div','error');
   error.hidden=true;
   const container=add(el,'div',direct?'chat':'term');
-  const v={session:s,container,label,el,error,dot,flag,reconnect,phase:'准备中'};
+  const v={session:s,container,label,el,error,dot,flag,reconnect,kitty,phase:'准备中',
+    dispose(){
+      v.connection?.close();
+      observer.disconnect();
+      v.term?.dispose();
+      el.remove();
+      views.delete(s.id);
+    }
+  };
   views.set(s.id,v);
-  const observer=new ResizeObserver(()=>fit(v));
+  const observer=new ResizeObserver(()=>kitty?nativeLayout():fit(v));
   observer.observe(container);
   el.onpointerdown=e=>{
-    if(!e.target.closest('button') && data.active!==s.id)select(s.id);
+    if(!e.target.closest('button') && (kitty||data.active!==s.id))select(s.id);
   };
   let term;
   if(direct){
@@ -350,6 +412,7 @@ function createView(s) {
   error.hidden=false;
   error.textContent=s.voiceThread?'点击上方 ↻ 恢复已绑定的 Codex 会话。':
     isLocal(s.kind)?'点击上方 ↻ 打开本地终端。':'点击上方 ↻ 重新连接远程终端。';
+  if(kitty)return;
   term=terminal(container);
   const addon=new FitAddon.FitAddon();
   term.loadAddon(addon);
@@ -433,11 +496,14 @@ function layout(focus=false) {
   [...$('#layouts').children].forEach((b,i)=>b.classList.toggle('current',i+1===data.layout));
   handle.hidden=ids.length<2;
   refresh();
-  if(data.active){
+  if(data.active&&!$('dialog[open]')){
     const v=views.get(data.active);
-    if(!$('dialog[open]'))v.term?.focus();
+    // Don't send keys to the previous PTY while X11 processes the focus request.
+    if(v.kitty&&document.activeElement?.closest('article'))document.activeElement.blur();
+    v.term?.focus();
     if(v.chat&&focus)v.chat.input.focus();
   }
+  nativeLayout(focus?data.active:null);
 }
 let focusOrder=0;
 function select(id,focus=true) {
@@ -512,7 +578,15 @@ window.addEventListener('keydown',e=>{
   e.stopPropagation();
   if(!e.repeat)paneKey(e.code);
 },true);
+function rendererChoices(){
+  const field=$('#rendererField');
+  field.hidden=!kittyAvailable||$('#creation').hidden||!supportsKitty($('#kind').value);
+  if(field.hidden)$('#renderer').value='xterm';
+}
+let kittyAvailable=false;
+available.then(ok=>{kittyAvailable=ok;rendererChoices()});
 function show(kind) {
+  $('#renderer').value='xterm';
   $('#kind').value=kind||'ssh';
   $('#creation').hidden=!kind;
   $('#settingsChat').hidden=!!kind;
@@ -522,9 +596,10 @@ function show(kind) {
   $('#title').textContent=kind?'新建会话':'连接设置';
   $('#submit').textContent=kind?'打开终端':'保存';
   $('#kind').onchange();
-  if(!dialog.open)dialog.showModal();
+  if(!dialog.open)showModal(dialog);
 }
 $('#kind').onchange=()=>{
+  rendererChoices();
   const kind=$('#kind').value, local=isLocal(kind), direct=kind==='chat';
   $('#remote').hidden=local||direct;
   $('#host').disabled=$('#cwd').disabled=local||direct;
@@ -560,7 +635,9 @@ $('form').onsubmit=e=>{
   }
   dialog.close();
   if($('#creation').hidden){save();return}
-  addSession(isLocal(kind)?{kind}:{kind,host,cwd});
+  const fields=isLocal(kind)?{kind}:{kind,host,cwd};
+  if(kittyAvailable&&supportsKitty(kind)&&$('#renderer').value==='kitty')fields.renderer='kitty';
+  addSession(fields);
 };
 function addSession(fields,name=$('#name').value.trim()) {
   const {kind}=fields;
@@ -577,7 +654,7 @@ function addSession(fields,name=$('#name').value.trim()) {
 function newLocal(){addSession({kind:'local'},'')}
 function changeLayout(count) {
   data.layout=count;
-  layout();
+  layout(true);
   if(count===2 && sessions.length===1)newLocal();
 }
 function setRatio(value){
@@ -593,7 +670,7 @@ handle.onpointermove=e=>{
     setRatio(100*(e.clientX-r.left)/r.width);
   }
 };
-handle.onpointerup=()=>{save();views.get(data.active)?.term?.focus()};
+handle.onpointerup=()=>{save();refocus()};
 handle.ondblclick=()=>{setRatio(50);save()};
 handle.onkeydown=e=>{
   if(['ArrowLeft','ArrowRight'].includes(e.key)){
@@ -602,10 +679,8 @@ handle.onkeydown=e=>{
     save();
   }
 };
-$('#toggle').onclick=()=>{document.body.classList.toggle('compact');views.get(data.active)?.term?.focus()};
-for(const modal of document.querySelectorAll('dialog'))modal.addEventListener('close',()=>{
-  if(!$('dialog[open]'))views.get(data.active)?.term?.focus();
-});
+$('#toggle').onclick=()=>{document.body.classList.toggle('compact');refocus()};
+for(const modal of document.querySelectorAll('dialog'))modal.addEventListener('close',refocus);
 const chat=chatController();
 if(!saved&&!oldStorage)newLocal();
 else {

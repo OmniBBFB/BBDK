@@ -8,7 +8,7 @@
 
 | 组件 | 当前代码与用法 |
 | --- | --- |
-| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Tauri 2 桌面宿主、xterm.js 终端、直连客户端，以及 Windows 上的 WSL 与语音支持。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
+| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Tauri 2 桌面宿主、默认的 xterm.js 终端、[Linux 内嵌 Kitty](workspace/README.md#在分屏里使用-kitty)、直连客户端，以及 Windows 上的 WSL 与语音支持。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
 | BBDK 语音服务 | 仓库根目录的 [src/](src/)、[asr/](asr/)、[tts/](tts/)、[chat/](chat/) 和 [Codex 插件](plugins/bbdk/) 提供听写、处理、投递与播报。可[单独运行语音聊天](#在当前-codex-会话做语音聊天)。 |
 | agent-done、远程服务和 iPhone 客户端 | 现有代码仍在 [agent-done](https://github.com/OmniBBFB/agent-done)。Workspace [配对工作站](workspace/README.md#配对工作站)后，使用中转服务收发加密消息。终端入口继续使用 SSH。 |
 

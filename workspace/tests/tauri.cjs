@@ -18,6 +18,8 @@ module.exports = function install(platform = 'Win32') {
       async invoke(op, {output, ...args} = {}) {
         calls.push({op, ...args});
         switch (op) {
+          case 'native_available': return sessionStorage.getItem('native')==='yes';
+          case 'native_open': case 'native_layout': case 'native_close': break;
           case 'helper_send':
             if (!window.emit) throw Error('missing listener');
             log.push(args.message);
