@@ -1,6 +1,8 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
 const paths = {
+  sidebar:'M3 4h18v16H3zM9 4v16M5.5 8h1',
+  chat:'M4 3h16v13H9l-5 5zM8 8h8M8 12h5',
   edit:'M4 16l12-12 4 4-12 12H4zM14 6l4 4',
   copy:'M9 9h11v12H9zM15 6V3H4v12h2',paste:'M8 5H4v16h16V5h-4M8 3h8v5H8zM8 13h8m-8 4h5',
   plus:'M12 4v16M4 12h16', x:'M6 6l12 12M6 18L18 6',
@@ -38,16 +40,46 @@ function action(parent,key,title,fn) {
   b.onclick=e=>{e.stopPropagation();fn()};
   return b;
 }
-const bridge=window.chrome?.webview;
-const key='workspace-v1';
-const data=JSON.parse(localStorage.getItem(key)||'null') || {
+const key='workspace-v3';
+const oldStorage=localStorage.getItem('workspace-v2')||localStorage.getItem('workspace-v1');
+const saved=localStorage.getItem(key);
+const data=JSON.parse(saved||oldStorage||'null') || {
   host:'',cwd:'~',sessions:[],visible:[],active:null,layout:1
 };
 const sessions=data.sessions, views=new Map();
-const grid=$('#grid'), dialog=$('dialog');
+const grid=$('#grid'), dialog=$('dialog'), handle=$('#handle');
 const save=()=>localStorage.setItem(key,JSON.stringify(data));
 const byId=id=>sessions.find(s=>s.id===id);
-const types={native:'Codex',codex:'Codex',shell:'Shell',local:'WSL'};
+const types={chat:'聊天',local:'本地终端',ssh:'SSH',codex:'Codex',managed:'托管 Codex',wsl:'WSL','screen-shell':'Screen','screen-codex':'Screen Codex'};
+if(!saved && oldStorage){
+  const legacy={native:'managed',codex:'screen-codex',shell:'screen-shell',local:'wsl'};
+  for(const s of sessions) s.kind=legacy[s.kind]||s.kind;
+}
+if(desktop.windows) {
+  $('#voice').hidden=false;
+  $('#compat').label='WSL 与兼容会话';
+  $('#compat').prepend(new Option('本地 WSL','wsl'), new Option('WSL · agent-done 托管 Codex','managed'));
+}
+function isLocal(kind) { return kind==='local'||kind==='wsl'; }
+function title(s) {
+  if(s.kind==='chat')return s.workstation;
+  if(isLocal(s.kind))return types[s.kind];
+  return s.host+'  /  '+s.cwd;
+}
+function ask(title,details,value) {
+  const prompt=$('#question'), input=prompt.querySelector('input');
+  prompt.querySelector('h2').textContent=title;
+  prompt.querySelector('p').textContent=details;
+  input.hidden=value===undefined;
+  input.value=value||'';
+  prompt.returnValue='';
+  prompt.querySelector('button[type=button]').onclick=()=>prompt.close();
+  return new Promise(resolve=>{
+    prompt.onclose=()=>resolve(prompt.returnValue==='ok'?(input.hidden?true:input.value.trim()):false);
+    prompt.showModal();
+    if(!input.hidden)input.select();
+  });
+}
 let voice;
 const preview=$('#voicePreview'), transcript=$('#voiceText'), latest=$('#voiceLatest'), expand=$('#voiceExpand');
 const holdHint='按住 Alt + X 说话';
@@ -128,87 +160,89 @@ function openVoice(){
   if(!voice)return;
   const {id,host,cwd,name,thread}=voice;
   let s=byId(id);
-  if(s&&(s.kind!=='native'||s.host!==host||s.cwd!==cwd||s.voiceThread!==thread)){
+  if(s&&(s.kind!=='managed'||s.host!==host||s.cwd!==cwd||s.voiceThread!==thread)){
     notice('语音入口与已有会话冲突，未切换');
     return;
   }
   delete data.removedVoice;
   if(!s){
-    s={id,kind:'native',host,cwd,name,voiceThread:thread};
+    s={id,kind:'managed',host,cwd,name,voiceThread:thread};
     sessions.push(s);
     createView(s);
   }
   select(id);
-  if(!views.get(id).open)start(s);
+  if(!views.get(id).connection)start(s);
 }
-$('#voice').onclick=openVoice;
-function send(s,op,params={}) {
-  bridge?.postMessage({op,id:s.id,...params});
-}
-function place(v,focus=false) {
-  if(!v.native || !v.open) return;
-  const r=v.container.getBoundingClientRect();
-  const px=n=>Math.round(n*devicePixelRatio);
-  const x=px(r.left), y=px(r.top);
-  const width=px(r.right)-x, height=px(r.bottom)-y;
-  const visible=!v.el.hidden && !dialog.open && width>60 && height>35;
-  send(v.session,'nativeLayout',{x,y,width,height,visible,focus:visible&&focus});
-}
-let split;
-function reportPaneMode(){
-  const enabled=data.visible.length>1 && !dialog.open;
-  if(split===enabled)return;
-  split=enabled;
-  bridge?.postMessage({op:'paneMode',split});
-}
-function updateNative() {
-  reportPaneMode();
-  for(const v of views.values()) place(v);
-}
-window.addEventListener('resize',updateNative);
-dialog.addEventListener('close',updateNative);
+$('#voice').onclick=()=>{
+  if(voice)return openVoice();
+  desktop.send({op:'voiceInfo',id:'000000000000'}).catch(()=>notice('无法连接 WSL 语音服务'));
+  notice('正在检查 WSL 中的 BBDK 绑定');
+};
 function fit(v) {
-  if(v.native) return place(v);
-  if (!v.el.hidden && v.el.clientHeight>72 && v.el.clientWidth>80) v.fit.fit();
+  if(v.term && !v.el.hidden && v.container.clientWidth>40 && v.container.clientHeight>35)v.fit.fit();
 }
-function start(s) {
+function terminal(container) {
+  const term=new Terminal({
+    allowProposedApi:true, fontFamily:'Menlo, Cascadia Mono, Consolas, "DejaVu Sans Mono", monospace',
+    fontSize:14,lineHeight:1.15,scrollback:5000,cursorBlink:true,
+    theme:{background:'#151816',foreground:'#e2ebe6',cursor:'#8fe6bf',selectionBackground:'#406f59',green:'#8fe6bf',blue:'#8bbef2'},
+  });
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion='11';
+  term.open(container);
+  return term;
+}
+async function start(s) {
   const v=views.get(s.id);
+  if(v.chat)return chat.sync(true);
+  if(v.connection)return;
+  if(s.voiceThread && (voice?.thread!==s.voiceThread || voice.id!==s.id))
+    return exit(s,'请先点击底栏「连接 BBDK（WSL）」确认语音绑定');
   v.phase='正在连接';
   v.error.hidden=true;
-  if(!bridge) return exit(s,'需要从 Workspace 桌面客户端打开');
-  if(v.native) {
-    if(s.voiceThread && (voice?.thread!==s.voiceThread || voice.id!==s.id)){
-      return exit(s,'尚未确认语音会话绑定，未启动');
-    }
-    s.wait=false;
-    v.open=true;
-    v.state='';
-    send(s,'nativeOpen',{host:s.host,cwd:s.cwd});
-    refresh();
-    return place(v,data.active===s.id);
-  }
+  s.wait=false;
   v.term.reset();
   fit(v);
-  send(s,'open',{kind:s.kind,host:s.host,cwd:s.cwd,cols:v.term.cols,rows:v.term.rows});
+  const connection=desktop.terminal(s,v.term,()=>exit(s),e=>notice(String(e)));
+  v.connection=connection;
   refresh();
+  try{
+    await connection.open();
+    if(views.get(s.id)!==v || v.connection!==connection)return;
+    v.phase='终端活动中';
+    connection.resize();
+    refresh();
+  }catch(error){
+    if(views.get(s.id)===v && v.connection===connection)exit(s,String(error));
+  }
 }
 function exit(s,detail) {
   const v=views.get(s.id);
+  if(!v)return;
   v.phase='已断开';
   v.state='';
-  v.open=false;
+  v.connection=null;
   v.error.textContent=(detail||'会话已结束')+' · 点击上方 ↻ 重新连接';
   v.error.hidden=false;
   s.wait=true;
   refresh();
 }
-bridge?.addEventListener('message',e=>{
-  const {id,op,data:bytes,detail}=e.data, s=byId(id);
-  if(op==='paneKey')return paneKey(e.data.code);
+desktop.listen(message=>{
+  const {id,op,data:bytes,detail}=message, s=byId(id);
+  if(op==='remote'||op==='remoteChanged')return chat.receive(message);
+  if(op==='voiceError'){
+    voice=null;
+    preview.hidden=true;
+    clearInterval(voiceClock);
+    $('#voiceName').textContent='连接 BBDK（WSL）';
+    $('#voiceStatus').textContent='';
+    $('#voice').classList.remove('connected');
+    return notice(detail||'请检查 WSL 语音配置');
+  }
   if(op==='voiceInfo'){
-    if(!e.data.thread || !id)return;
-    const first=voice?.thread!==e.data.thread;
-    voice={...e.data,connected:first?undefined:voice.connected};
+    if(!message.thread || !id)return;
+    const first=voice?.thread!==message.thread;
+    voice={...message,connected:first?undefined:voice.connected};
     $('#voice').disabled=false;
     if(first)renderPreview({phase:'offline',startedAt:0});
     renderVoice();
@@ -216,83 +250,78 @@ bridge?.addEventListener('message',e=>{
     return;
   }
   if(op==='voicePreview'){
-    if(voice && e.data.thread===voice.thread)renderPreview(e.data);
+    if(voice && message.thread===voice.thread)renderPreview(message);
     return;
   }
   if(op==='voiceState'){
     if(voice && id===voice.id){
-      voice.connected=e.data.connected;
+      voice.connected=message.connected;
       renderVoice();
     }
     return;
   }
-  if(!s) return;
+  if(!s||s.kind==='chat') return;
   const v=views.get(id);
-  if(op==='exit') return exit(s,detail);
-  if(v.native){
-    if(!v.open)return;
-    if(op==='nativeReady'){
-      v.phase='终端活动中';
-      refresh();
-    } else if(op==='nativeFocused' && !v.el.hidden && !dialog.open && id!==data.active){
-      select(id,false);
-    } else if(op==='agentState'){
-      const {phase,pending,thread}=e.data;
-      const phases={idle:'空闲',running:'执行中',done:'已完成',failed:'失败'};
-      const state=pending?'待处理':phases[phase]||phase||'';
-      if(pending&&!v.pending)s.wait=true;
-      v.pending=pending;
-      if(state===v.state&&thread===v.thread)return;
-      v.state=state;
-      v.thread=thread;
-      v.label.title=[s.host,s.cwd,thread].filter(Boolean).join(' · ');
-      refresh();
-    }
-    return;
+  if(!v.connection)return;
+  if(op==='exit')return exit(s,detail);
+  if(op==='agentState'&&s.kind==='managed'){
+    const {phase,pending,thread}=message;
+    const phases={idle:'空闲',running:'执行中',done:'已完成',failed:'失败'};
+    const state=pending?'待处理':phases[phase]||phase||'';
+    if(pending&&!v.pending)s.wait=true;
+    v.pending=pending;
+    if(state===v.state&&thread===v.thread)return;
+    v.state=state;
+    v.thread=thread;
+    v.label.title=[s.host,s.cwd,thread].filter(Boolean).join(' · ');
+    refresh();
   }
-  if(op==='output'){
-    if(v.phase==='正在连接'){v.phase='终端活动中';refresh()}
-    v.term.write(Uint8Array.from(atob(bytes),c=>c.charCodeAt(0)));
-  }
+  if(op==='output')v.term.write(Uint8Array.from(atob(bytes),c=>c.charCodeAt(0)));
 });
 function createView(s) {
-  const native=s.kind==='native';
+  const direct=s.kind==='chat', screen=s.kind.startsWith('screen-');
   const el=add(grid,'article');
   const bar=add(el,'div','bar');
   const dot=add(bar,'i','dot');
   const label=add(bar,'span','ellipsis',s.name);
-  label.title=s.kind==='local'?'本地 WSL':s.host+' · '+s.cwd+(native?' · Windows Terminal':' · ws-'+s.id);
-  action(bar,'edit','重命名',()=>{
-    const name=prompt('会话名称',s.name)?.trim();
+  label.title=title(s)+(direct?' · '+s.thread:screen?' · ws-'+s.id:'');
+  action(bar,'edit','重命名',async()=>{
+    const name=await ask('重命名会话','',s.name);
     if(name){label.textContent=s.name=name.slice(0,44);refresh()}
   });
   async function clipboard(copy) {
-    if(native) {
-      if(!views.get(s.id).open)return notice('请先连接终端');
-      if(!copy)select(s.id);
-      return send(s,copy?'nativeCopy':'nativePaste');
-    }
     try{
       if(copy){
         if(!term.hasSelection())return notice('请先选择终端文字');
-        await navigator.clipboard.writeText(term.getSelection());
+        await desktop.writeText(term.getSelection());
         notice('已复制');
       } else {
         if(data.active!==s.id)select(s.id);
-        const text=await navigator.clipboard.readText();
-        if(!text.match(/[\n\r]/)||confirm('剪贴板包含换行，粘贴后可能立即执行，继续吗？'))term.paste(text);
-        term.focus();
+        const link=v.connection;
+        if(!link)return notice('请先连接终端');
+        const text=await desktop.readText();
+        if(/[\n\r]/.test(text)&&!await ask('确认粘贴','剪贴板包含换行，粘贴后可能立即执行。'))return;
+        if(data.active===s.id&&views.get(s.id)?.connection===link){
+          term.paste(text);
+          term.focus();
+        }
       }
-    } catch {notice('剪贴板不可用，请尝试 Ctrl + V 或右键菜单')}
+    } catch {notice('系统剪贴板不可用')}
   }
-  action(bar,'copy',native?'复制选区':'复制选区 · Ctrl Shift C',()=>clipboard(true));
-  action(bar,'paste',native?'粘贴':'粘贴 · Ctrl Shift V',()=>clipboard(false));
+  if(!direct){
+    action(bar,'copy','复制选区',()=>clipboard(true));
+    action(bar,'paste','粘贴',()=>clipboard(false));
+  }
   const flag=action(bar,'flag','切换待处理标记',()=>{s.wait=!s.wait;refresh()});
-  const reconnect=action(bar,'reconnect','重新连接',()=>{select(s.id);start(s)});
-  action(bar,'x','移除会话',()=>{
-    if(!confirm(s.voiceThread?'移除面板并断开 SSH？BBDK 仍固定绑定该会话，可从底栏重新打开。':native?'移除此会话并断开 SSH？本窗口的交互终端将退出。':s.kind==='local'?'关闭此本地 WSL 终端？正在运行的本地任务可能终止。':'从工作台移除会话？远端运行中的 Screen 会保留，可通过 screen -r ws-'+s.id+' 恢复。'))return;
+  const reconnect=action(bar,'reconnect',direct?'刷新聊天':'重新连接',()=>{select(s.id);start(s)});
+  action(bar,'x','移除会话',async()=>{
+    const warning=direct?'未发送的内容会丢失。工作站会话仍然保留。':
+      s.voiceThread?'将断开 SSH。BBDK 仍固定绑定该会话，可从底栏重新打开。':
+      screen?'远端 Screen 会保留，可通过 screen -r ws-'+s.id+' 恢复。':
+      '连接将断开，正在运行的命令可能中止。';
+    if(!await ask('移除「'+s.name+'」？',warning))return;
     if(s.voiceThread)data.removedVoice=s.voiceThread;
-    send(s,native?'nativeClose':'close');
+    v.connection?.close();
     observer.disconnect();
     term?.dispose();
     el.remove();
@@ -304,33 +333,36 @@ function createView(s) {
   });
   const error=add(el,'div','error');
   error.hidden=true;
-  const container=add(el,'div','term');
-  const v={session:s,native,container,label,el,error,dot,flag,reconnect,phase:'准备中'};
+  const container=add(el,'div',direct?'chat':'term');
+  const v={session:s,container,label,el,error,dot,flag,reconnect,phase:'准备中'};
   views.set(s.id,v);
   const observer=new ResizeObserver(()=>fit(v));
   observer.observe(container);
   el.onpointerdown=e=>{
-    if(!e.target.closest('button') && (native||data.active!==s.id))select(s.id);
+    if(!e.target.closest('button') && data.active!==s.id)select(s.id);
   };
   let term;
-  if(native){
-    container.classList.add('native');
-    v.phase='已断开';
-    error.hidden=false;
-    error.textContent=s.voiceThread?'点击上方 ↻ 恢复已绑定的 Codex 会话。':'上次的 SSH 已关闭。点击上方 ↻ 启动新的 Codex 会话。';
+  if(direct){
+    v.chat=chat.pane(v);
     return;
   }
-  term=new Terminal({fontFamily:'Cascadia Mono, Consolas, monospace',fontSize:14,lineHeight:1.15,scrollback:5000,cursorBlink:true,theme:{background:'#151816',foreground:'#e2ebe6',cursor:'#8fe6bf',selectionBackground:'#406f59',green:'#8fe6bf',blue:'#8bbef2'}});
+  v.phase='已断开';
+  error.hidden=false;
+  error.textContent=s.voiceThread?'点击上方 ↻ 恢复已绑定的 Codex 会话。':
+    isLocal(s.kind)?'点击上方 ↻ 打开本地终端。':'点击上方 ↻ 重新连接远程终端。';
+  term=terminal(container);
   const addon=new FitAddon.FitAddon();
   term.loadAddon(addon);
-  term.open(container);
   v.term=term;
   v.fit=addon;
-  term.onData(input=>{if(v.phase!=='已断开')send(s,'input',{data:input})});
-  term.onResize(size=>{if(['正在连接','终端活动中'].includes(v.phase))send(s,'resize',size)});
+  term.onData(input=>{if(v.phase==='终端活动中')v.connection?.write(input)});
+  term.onResize(()=>{
+    if(v.phase==='终端活动中')v.connection?.resize();
+    if(data.active===s.id)displaySize();
+  });
   term.onBell(()=>{s.wait=true;refresh()});
   term.attachCustomKeyEventHandler(e=>{
-    if(e.ctrlKey&&e.shiftKey&&['KeyC','KeyV'].includes(e.code)){
+    if(!desktop.mac&&e.ctrlKey&&e.shiftKey&&['KeyC','KeyV'].includes(e.code)){
       e.preventDefault();
       if(e.type==='keydown') clipboard(e.code==='KeyC');
       return false;
@@ -339,14 +371,19 @@ function createView(s) {
   });
   term.textarea.addEventListener('focus',()=>{if(data.active!==s.id) select(s.id)});
 }
+function displaySize(){
+  const term=views.get(data.active)?.term;
+  $('#size').textContent=term?term.cols+' × '+term.rows:'';
+}
 function refresh() {
+  displaySize();
   renderVoice();
   const nav=$('nav');
   const top=nav.scrollTop;
   nav.replaceChildren();
   const groups=new Map();
   for(const s of sessions) {
-    const group=s.kind==='local'?'本地 WSL':s.host;
+    const group=s.kind==='chat'?'直连 · '+s.workstation:isLocal(s.kind)?types[s.kind]:s.host;
     if(!groups.has(group))groups.set(group,[]);
     groups.get(group).push(s);
   }
@@ -355,23 +392,23 @@ function refresh() {
     for(const s of items){
       const v=views.get(s.id);
       const active=data.active===s.id;
-      const b=action(nav,v.native||s.kind==='codex'?'code':'terminal',s.name+' · '+(v.state||v.phase),()=>select(s.id));
+      const b=action(nav,v.chat?'chat':s.kind==='managed'||s.kind.endsWith('codex')?'code':'terminal',s.name+' · '+(v.state||v.phase),()=>select(s.id));
       b.classList.toggle('current',active);
       add(b,'span','ellipsis',s.name);
-      const cls='dot'+(s.wait?' wait':v.phase==='终端活动中'?' live':'');
+      const cls='dot'+(s.wait?' wait':v.phase==='终端活动中'||v.chat&&v.open?' live':'');
       add(b,'i',cls);
       v.dot.className=cls;
       v.dot.title=v.state||v.phase;
       v.flag.classList.toggle('marked',!!s.wait);
-      v.reconnect.hidden=v.phase!=='已断开';
+      v.reconnect.hidden=!v.chat&&v.phase!=='已断开';
       v.el.classList.toggle('current',active);
     }
   }
   nav.scrollTop=top;
   const active=byId(data.active);
-  $('#crumb').textContent=active?(active.kind==='local'?'本地 WSL':active.host+'  /  '+active.cwd)+'  /  '+active.name:'工作台';
+  $('#crumb').textContent=active?title(active)+'  /  '+active.name:'工作台';
   const view=views.get(active?.id);
-  $('#status').textContent=active?(view.native?'Windows Terminal':active.kind==='local'?'WSL':'SSH')+' · '+(view.state||view.phase):'暂无会话';
+  $('#status').textContent=active?types[active.kind]+' · '+(view.state||view.phase):'暂无会话';
   $('#count').textContent=sessions.filter(s=>s.wait).length;
   save();
 }
@@ -384,17 +421,23 @@ function layout(focus=false) {
   grid.dataset.n=ids.length;
   grid.hidden=!ids.length;
   $('#empty').hidden=!!ids.length;
-  for(const [id,v] of views) v.el.hidden=!ids.includes(id);
+  for(const [id,v] of views){
+    if(v.chat&&v.el.hidden&&ids.includes(id))queueMicrotask(()=>chat.sync());
+    v.el.hidden=!ids.includes(id);
+  }
   ids.forEach((id,i)=>{
     const v=views.get(id);
     if(grid.children[i]!==v.el)grid.insertBefore(v.el,grid.children[i]);
-    if(!v.native)fit(v);
+    fit(v);
   });
   [...$('#layouts').children].forEach((b,i)=>b.classList.toggle('current',i+1===data.layout));
-  reportPaneMode();
+  handle.hidden=ids.length<2;
   refresh();
-  for(const [id,v] of views)place(v,focus&&id===data.active);
-  if(data.active) views.get(data.active).term?.focus();
+  if(data.active){
+    const v=views.get(data.active);
+    if(!$('dialog[open]'))v.term?.focus();
+    if(v.chat&&focus)v.chat.input.focus();
+  }
 }
 let focusOrder=0;
 function select(id,focus=true) {
@@ -403,21 +446,19 @@ function select(id,focus=true) {
     else data.visible[data.visible.indexOf(data.active)]=id;
   }
   const target=views.get(id);
-  if(focus && views.get(data.active)?.native && (!target.native || !target.open))send(target.session,'focusWeb');
   data.active=id;
   target.lastFocus=++focusOrder;
   target.session.wait=false;
   layout(focus);
-  if(focus && target.native && !target.open)target.reconnect.focus();
   $('nav .current')?.scrollIntoView({block:'nearest'});
 }
 for(const [i,lines] of ['','M12 4v16','M12 4v16M12 12h9','M12 4v16M3 12h18'].entries()){
   paths[i]='M3 4h18v16H3z'+lines;
-  const b=action($('#layouts'),i,['单窗','左右分屏','三窗平铺','四窗平铺'][i],()=>{data.layout=i+1;layout()});
+  const b=action($('#layouts'),i,['单窗','左右分屏','三窗平铺','四窗平铺'][i],()=>changeLayout(i+1));
   if(i)b.title+=' · 切换分屏 Alt + H 左 / J 下 / K 上 / L 右';
 }
 function next(){
-  if(dialog.open)return;
+  if($('dialog[open]'))return;
   const start=sessions.findIndex(s=>s.id===data.active)+1;
   const s=sessions.slice(start).concat(sessions.slice(0,start)).find(s=>s.wait);
   if(s)select(s.id);
@@ -437,9 +478,9 @@ const paneDirections={
   KeyK:['top','bottom','left','right'],
 };
 function paneKey(code) {
-  if(dialog.open)return;
+  if($('dialog[open]'))return;
   if(code==='KeyN')return next();
-  if(!split || !Object.hasOwn(paneDirections,code))return;
+  if(data.visible.length<2 || !Object.hasOwn(paneDirections,code))return;
   const [edge,opposite,low,high]=paneDirections[code];
   const from=views.get(data.active).el.getBoundingClientRect();
   const sign=edge==='left'||edge==='top'?-1:1;
@@ -457,56 +498,119 @@ function paneKey(code) {
   if(best)select(best.session.id);
 }
 window.addEventListener('keydown',e=>{
-  if(dialog.open || !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || e.isComposing)return;
-  if(e.code!=='KeyN' && !(split && Object.hasOwn(paneDirections,e.code)))return;
+  if($('dialog[open]') || e.isComposing)return;
+  const shortcut=desktop.mac?e.metaKey:e.ctrlKey&&e.shiftKey;
+  if(!e.altKey&&shortcut&&['KeyT','KeyD'].includes(e.code)){
+    e.preventDefault();
+    e.stopPropagation();
+    if(!e.repeat)e.code==='KeyD'?changeLayout(2):newLocal();
+    return;
+  }
+  if(!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey)return;
+  if(e.code!=='KeyN' && !(data.visible.length>1 && Object.hasOwn(paneDirections,e.code)))return;
   e.preventDefault();
   e.stopPropagation();
   if(!e.repeat)paneKey(e.code);
 },true);
 function show(kind) {
-  $('#kind').value=kind||'native';
+  $('#kind').value=kind||'ssh';
   $('#creation').hidden=!kind;
+  $('#settingsChat').hidden=!!kind;
   $('#name').value='';
   $('#host').value=data.host;
   $('#cwd').value=data.cwd;
-  $('#title').textContent=kind?'新建会话':'默认连接';
+  $('#title').textContent=kind?'新建会话':'连接设置';
   $('#submit').textContent=kind?'打开终端':'保存';
   $('#kind').onchange();
-  dialog.showModal();
-  updateNative();
+  if(!dialog.open)dialog.showModal();
 }
 $('#kind').onchange=()=>{
-  const local=$('#kind').value==='local';
-  $('#remote').hidden=local;
-  $('#host').disabled=$('#cwd').disabled=local;
-  $('#hint').textContent=local?'关闭本地终端将结束本地连接。':$('#creation').hidden?'默认值只影响新建的远程会话。':$('#kind').value==='native'?'通过 SSH 启动 agent-done codex。关闭窗口或退出 Workspace 会断开 SSH。':'通过 WSL 使用 SSH 登录，远端用 GNU Screen 保留任务。';
+  const kind=$('#kind').value, local=isLocal(kind), direct=kind==='chat';
+  $('#remote').hidden=local||direct;
+  $('#host').disabled=$('#cwd').disabled=local||direct;
+  $('#chatSetup').hidden=!direct;
+  $('#nameField').hidden=direct;
+  $('#submit').disabled=false;
+  $('#submit').textContent=$('#creation').hidden?'保存':'打开终端';
+  if(direct)return chat.setup();
+  $('#pairCode').value='';
+  const hints={
+    local:'在本机打开默认终端。',wsl:'在默认 WSL 发行版打开 Shell。',
+    managed:'通过 WSL 的 SSH 启动 agent-done codex，支持待处理状态。',
+    ssh:'使用本机的 SSH 配置。首次连接时，请在终端中核对主机指纹。',
+    codex:'使用本机 SSH 连接并启动远程 Codex。关闭终端会断开连接。'
+  };
+  $('#hint').textContent=$('#creation').hidden?'默认值只影响新建的远程会话。':
+    hints[kind]||'通过'+(desktop.windows?' WSL 的':'')+' SSH 连接，远端用 GNU Screen 保留会话。';
 };
-$('#new').onclick=()=>show('native');
+$('#new').onclick=()=>show(data.preferChat?'chat':'local');
+$('#settingsChat').onclick=$('#openChat').onclick=()=>show('chat');
 $('#settings').onclick=()=>show(null);
 $('#cancel').onclick=()=>dialog.close();
 document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>show(b.dataset.kind));
 $('form').onsubmit=e=>{
   e.preventDefault();
   const kind=$('#kind').value;
+  if(kind==='chat')return chat.submit();
   const host=$('#host').value.trim(), cwd=$('#cwd').value.trim();
-  if(kind!=='local'){
+  if(!isLocal(kind)){
     if(!host||!cwd)return;
     data.host=host;
     data.cwd=cwd;
   }
   dialog.close();
   if($('#creation').hidden){save();return}
+  addSession(isLocal(kind)?{kind}:{kind,host,cwd});
+};
+function addSession(fields,name=$('#name').value.trim()) {
+  const {kind}=fields;
   const id=Array.from(crypto.getRandomValues(new Uint8Array(6)),n=>n.toString(16).padStart(2,'0')).join('');
   let i=1;
   while(sessions.some(s=>s.name===types[kind]+' '+i))i++;
-  const name=$('#name').value.trim()||types[kind]+' '+i;
-  const s={id,name,kind,host,cwd};
+  name=name||types[kind]+' '+i;
+  const s={id,name,...fields};
   sessions.push(s);
   createView(s);
   select(id);
   start(s);
+}
+function newLocal(){addSession({kind:'local'},'')}
+function changeLayout(count) {
+  data.layout=count;
+  layout();
+  if(count===2 && sessions.length===1)newLocal();
+}
+function setRatio(value){
+  data.ratio=Math.max(25, Math.min(75, Math.round(value)));
+  grid.style.setProperty('--left',data.ratio+'%');
+  handle.setAttribute('aria-valuenow',data.ratio);
+}
+setRatio(data.ratio||50);
+handle.onpointerdown=e=>handle.setPointerCapture(e.pointerId);
+handle.onpointermove=e=>{
+  if(handle.hasPointerCapture(e.pointerId)){
+    const r=grid.getBoundingClientRect();
+    setRatio(100*(e.clientX-r.left)/r.width);
+  }
 };
-sessions.forEach(createView);
-layout();
-sessions.filter(s=>s.kind!=='native').forEach(start);
-bridge?.postMessage({op:'voiceInfo',id:'000000000000'});
+handle.onpointerup=()=>{save();views.get(data.active)?.term?.focus()};
+handle.ondblclick=()=>{setRatio(50);save()};
+handle.onkeydown=e=>{
+  if(['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();
+    setRatio(data.ratio+(e.key==='ArrowLeft'?-5:5));
+    save();
+  }
+};
+$('#toggle').onclick=()=>{document.body.classList.toggle('compact');views.get(data.active)?.term?.focus()};
+for(const modal of document.querySelectorAll('dialog'))modal.addEventListener('close',()=>{
+  if(!$('dialog[open]'))views.get(data.active)?.term?.focus();
+});
+const chat=chatController();
+if(!saved&&!oldStorage)newLocal();
+else {
+
+  sessions.forEach(createView);
+  layout();
+  chat.sync();
+}

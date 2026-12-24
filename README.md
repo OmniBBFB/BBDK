@@ -1,16 +1,16 @@
 # BBDK 仓库 · Workspace 桌面客户端与语音服务
 
-在 Windows 上打开 [Workspace](workspace/README.md)，可以管理多个远程 Codex 终端，切换到待处理的会话，并在左下角回看正在说的话。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
+在 macOS、Windows 或 Linux 上打开 [Workspace](workspace/README.md)，可以用「直连聊天」配对 agent-done，无需 WSL 或 SSH 即可新建和继续 Codex 会话。也可以把聊天与终端放在同一个窗口内分屏显示。在 Windows 上连接 BBDK 后，左下角显示口述草稿。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
 
 ## 产品方向与代码位置
 
-长期目标是让用户在桌面和 iPhone 上接续同一批会话。Workspace 提供桌面入口，BBDK 负责语音，agent-done 管理会话和任务状态，并通过远程服务连接手机。各组件可以独立运行和升级。**产品最终名称待定**，BBDK 目前沿用作仓库名和语音组件名。
+长期目标是让用户在桌面和 iPhone 上接续同一批会话。Workspace 提供桌面入口，BBDK 负责语音，agent-done 管理会话和任务状态，并通过远程服务连接桌面和手机。各组件可以独立运行和升级。**产品最终名称待定**，BBDK 目前沿用作仓库名和语音组件名。
 
 | 组件 | 当前代码与用法 |
 | --- | --- |
-| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Windows 宿主、内嵌终端、WSL 连接管理、语音预览和测试。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
+| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Tauri 2 桌面宿主、xterm.js 终端、直连客户端，以及 Windows 上的 WSL 与语音支持。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
 | BBDK 语音服务 | 仓库根目录的 [src/](src/)、[asr/](asr/)、[tts/](tts/)、[chat/](chat/) 和 [Codex 插件](plugins/bbdk/) 提供听写、处理、投递与播报。可[单独运行语音聊天](#在当前-codex-会话做语音聊天)。 |
-| agent-done、远程服务和 iPhone 客户端 | 现有代码仍在 [agent-done](https://github.com/OmniBBFB/agent-done)。Workspace 目前通过 SSH 使用其命令行接口，直连服务的聊天视图留待后续。 |
+| agent-done、远程服务和 iPhone 客户端 | 现有代码仍在 [agent-done](https://github.com/OmniBBFB/agent-done)。Workspace [配对工作站](workspace/README.md#配对工作站)后，使用中转服务收发加密消息。终端入口继续使用 SSH。 |
 
 主要功能变更和设计取舍见 [更新日志](CHANGELOG.md)。
 

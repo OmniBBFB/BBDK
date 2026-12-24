@@ -1,6 +1,8 @@
 """WSL bridge routing tests. Build SSH arguments without opening connections."""
 
+import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from uuid import uuid4
@@ -26,6 +28,13 @@ class BridgeRoutingTest(unittest.TestCase):
 
         other_host = bridge.command(dict(other_view, host="elsewhere"), self.sockets, self.pin)
         self.assertNotIn("-R", other_host)
+
+    def test_voice_request_without_configuration_has_a_response(self):
+        request = dict(op="voiceInfo", id="000000000000")
+        result = subprocess.run([sys.executable, bridge.__file__, "--no-voice"],
+                                input=json.dumps(request) + "\n", text=True, capture_output=True,
+                                check=True, timeout=5)
+        self.assertEqual(json.loads(result.stdout)["op"], "voiceError")
 
     def test_pinned_id_rejects_changed_target(self):
         for change in (dict(host="elsewhere"), dict(cwd="~"), dict(kind="codex")):

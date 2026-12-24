@@ -12,6 +12,7 @@ const path = require('node:path');
       const page = await browser.newPage({ viewport: { width: 1175, height: 789 }, locale: 'zh-CN' });
       page.setDefaultTimeout(2500);
       page.on('pageerror', (e) => errors.push(e.message));
+      await page.addInitScript(require('./tauri.cjs'), 'Win32');
       await page.addInitScript(
         ({ kinds, layout }) => {
           const sessions = kinds.map((kind, i) => ({
@@ -33,42 +34,45 @@ const path = require('node:path');
               active: ids[0],
             }),
           );
-          const webview = new EventTarget();
-          window.log = [];
-          webview.postMessage = (m) => window.log.push(m);
-          window.chrome ??= {};
-          window.chrome.webview = webview;
-          window.emit = (data) => webview.dispatchEvent(new MessageEvent('message', { data }));
         },
         { kinds, layout },
       );
       await page.goto(
         pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname, '../app/index.html'))).href,
       );
+      assert.equal(await page.evaluate(() => log.some(m => ['open','voiceInfo'].includes(m.op))), false);
+      await page.evaluate(() => {
+        for(const pane of [...document.querySelectorAll('article:has(.xterm)')].reverse()) {
+          pane.querySelector('button[title="重新连接"]').click();
+        }
+        document.querySelector('nav button').click();
+      });
+      const layoutKeys = await page.evaluate(() => ['workspace-v1','workspace-v3'].map(key =>
+        JSON.parse(localStorage.getItem(key)).sessions.map(s => s.id)));
+      assert.deepEqual(layoutKeys[0],layoutKeys[1]);
       const assertPane = async (i) => {
         assert.equal(await page.locator('article.current .bar .ellipsis').textContent(), 'Pane ' + i);
         assert.equal(await page.locator('nav .current .ellipsis').textContent(), 'Pane ' + i);
-        if (kinds[i] === 'local')
-          assert.equal(await page.locator('article.current .xterm-helper-textarea:focus').count(), 1);
+        assert.equal(await page.locator('article.current .xterm-helper-textarea:focus').count(), 1);
       };
       const emit = (data) => page.evaluate((d) => window.emit(d), data);
       const input = () =>
-        page.evaluate(() => window.log.filter((m) => ['input', 'nativeInput'].includes(m.op)));
-      const mode = () => page.evaluate(() => window.log.filter((m) => m.op === 'paneMode').at(-1).split);
-      const fromHost = (key) => emit({ op: 'paneKey', code: 'Key' + key.toUpperCase() });
+        page.evaluate(() => window.log.filter((m) => m.op === 'input'));
+      const mode = () => page.isVisible('#handle').then(async split =>
+        split && !await page.locator('dialog[open]').count());
       const press = (key) => page.keyboard.press('Alt+' + key);
-      const go = async (key, i, native = false) => {
+      const go = async (key, i) => {
         const old = await input();
-        await (native ? fromHost : press)(key);
+        await press(key);
         await assertPane(i);
         assert.deepEqual(await input(), old, 'shortcut leaked into terminal');
       };
       await assertPane(0);
       assert.equal(await mode(), layout > 1);
-      return { page, assertPane, emit, input, mode, go, fromHost, press };
+      return { page, assertPane, emit, input, mode, go, press };
     }
     {
-      const { page, assertPane, input, press, mode, go, fromHost } = await setup(
+      const { page, assertPane, input, press, mode, go } = await setup(
         ['local', 'local', 'local', 'local'],
         1,
       );
@@ -89,11 +93,10 @@ const path = require('node:path');
       }
       await page.click('#settings');
       assert.equal(await mode(), false);
-      await fromHost('l');
       await press('l');
       assert.equal(await page.locator('article.current .ellipsis').textContent(), 'Pane 0');
       await page.click('#cancel');
-      await page.waitForFunction(() => log.filter((m) => m.op === 'paneMode').at(-1).split);
+      assert.equal(await mode(), true);
       await go('l', 1);
       await page.click('nav button:nth-of-type(3)');
       await go('h', 0);
@@ -146,46 +149,35 @@ const path = require('node:path');
       await page.close();
     }
     {
-      const { page, go, input, emit, assertPane, fromHost } = await setup([
+      const { page, go, input, emit, assertPane } = await setup([
         'local',
         'native',
         'local',
         'native',
       ]);
-      const nativeId = '000000000002';
+      const managed = '000000000002';
       const thread = randomUUID();
       await emit({ op: 'voiceInfo', id: '000000000009', thread, name: 'Pinned', autoOpen: false });
-      await page.click('article:nth-child(2) button[title="重新连接"]');
-      await emit({ op: 'nativeReady', id: nativeId });
-      await assertPane(1);
-      await go('h', 0, true);
-      assert.equal(
-        await page.evaluate(() => log.filter((m) => m.op === 'focusWeb').at(-1).id),
-        '000000000001',
-      );
+      assert.equal(await page.evaluate(() => log.filter(m => m.op === 'open' && m.kind === 'native').length), 2);
+      await go('l', 1);
+      await page.keyboard.press('a');
+      assert.equal((await input()).at(-1).id, managed);
+      await go('j', 3);
+      await go('k', 1);
+      await go('h', 0);
       await page.keyboard.press('a');
       assert.equal((await input()).at(-1).id, '000000000001');
-      await go('l', 1);
-      assert.equal(
-        await page.evaluate(() => log.filter((m) => m.op === 'nativeLayout' && m.focus).at(-1).id),
-        nativeId,
-      );
-      await go('j', 3, true);
-      assert.equal(
-        await page.evaluate(() => log.filter((m) => m.op === 'focusWeb').at(-1).id),
-        '000000000004',
-      );
-      await go('k', 1);
-      await page.click('article:nth-child(3) button[title="切换待处理标记"]');
-      await fromHost('n');
-      await assertPane(2);
+      await emit({ op: 'agentState', id:managed, thread, phase:'done', pending:true });
+      assert.equal(await page.textContent('#count'), '1');
+      await page.keyboard.press('Alt+n');
+      await assertPane(1);
+      assert.equal(await page.textContent('#count'), '0');
       assert.equal(await page.locator('#voiceName').textContent(), 'BBDK · Pinned');
-      assert.equal(await page.evaluate(() => log.filter((m) => m.op === 'nativeOpen').length), 1);
       await page.close();
     }
     assert.deepEqual(errors, []);
     console.log(
-      'PASS directional focus, MRU, mixed xterm/native, modifiers, paneMode, modal, Alt+N, pin, input and edge behavior',
+      'PASS directional focus, MRU, WSL + managed, modifiers, modal, Alt+N, pin, input and edge behavior',
     );
   } finally {
     await browser.close();

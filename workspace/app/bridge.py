@@ -180,7 +180,9 @@ def serve(poll, sockets):
                 return
             op = msg["op"]
             if op == "voiceInfo":
-                if pin and not subscribed:
+                if not pin:
+                    emit("voiceError", sid, detail="尚未设置 BBDK 语音绑定，请检查 ~/.config/workspace/voice.json。")
+                elif not subscribed:
                     subscribed = True
                     emit("voiceInfo", pin["id"], thread=pin["thread"], host=pin["host"],
                          cwd=pin["cwd"], name=pin["name"], autoOpen=pin.get("autoOpen", False))

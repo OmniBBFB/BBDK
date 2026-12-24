@@ -1,4 +1,4 @@
-"""Restore the pinned x64 runtime files beside build.cmd using Python 3."""
+"""Restore the pinned xterm.js runtime, plugins and notices."""
 
 import argparse
 import hashlib
@@ -6,29 +6,16 @@ import io
 from pathlib import Path
 import tarfile
 from urllib.request import urlopen
-import zipfile
 
 
 ROOT = Path(__file__).resolve().parent
 PACKAGES = [
     (
-        "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/"
-        "microsoft.web.webview2.1.0.3537.50.nupkg",
-        "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa",
+        "https://registry.npmjs.org/@xterm/addon-unicode11/-/addon-unicode11-0.9.0.tgz",
+        "b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e",
         {
-            "lib/net462/Microsoft.Web.WebView2.Core.dll": "Microsoft.Web.WebView2.Core.dll",
-            "lib/net462/Microsoft.Web.WebView2.WinForms.dll": "Microsoft.Web.WebView2.WinForms.dll",
-            "runtimes/win-x64/native/WebView2Loader.dll": "WebView2Loader.dll",
-            "LICENSE.txt": "licenses/WebView2.txt",
-        },
-    ),
-    (
-        "https://api.nuget.org/v3-flatcontainer/ci.microsoft.terminal.wpf/1.25.260303002/"
-        "ci.microsoft.terminal.wpf.1.25.260303002.nupkg",
-        "3e639a019607432552f8bb3385b51d065ff8cb19608d4c7e17528c9481a10545",
-        {
-            "lib/net472/Microsoft.Terminal.Wpf.dll": "Microsoft.Terminal.Wpf.dll",
-            "runtimes/win-x64/native/Microsoft.Terminal.Control.dll": "Microsoft.Terminal.Control.dll",
+            "package/lib/addon-unicode11.js": "app/addon-unicode11.js",
+            "package/LICENSE": "licenses/addon-unicode11.txt",
         },
     ),
     (
@@ -76,17 +63,10 @@ def main():
     files = {}
     for url, digest, members in PACKAGES:
         source = package(url, digest, args.cache)
-        if url.endswith(".nupkg"):
-            with zipfile.ZipFile(source) as archive:
-                # The Terminal package uses backslashes even on non-Windows hosts.
-                names = {name.replace("\\", "/"): name for name in archive.namelist()}
-                for member, target in members.items():
-                    files[target] = archive.read(names[member])
-        else:
-            with tarfile.open(fileobj=source, mode="r:gz") as archive:
-                for member, target in members.items():
-                    with archive.extractfile(member) as entry:
-                        files[target] = entry.read()
+        with tarfile.open(fileobj=source, mode="r:gz") as archive:
+            for member, target in members.items():
+                with archive.extractfile(member) as entry:
+                    files[target] = entry.read()
     for target, data in files.items():
         path = ROOT / target
         path.parent.mkdir(parents=True, exist_ok=True)

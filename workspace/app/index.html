@@ -2,18 +2,23 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Workspace</title>
 <link rel="stylesheet" href="xterm.css">
 <link rel="stylesheet" href="style.css">
 <script defer src="xterm.js"></script>
 <script defer src="addon-fit.js"></script>
+<script defer src="addon-unicode11.js"></script>
+<script defer src="desktop.js"></script>
+<script defer src="chat.js"></script>
 <script defer src="ui.js"></script>
 </head>
 <body>
 <aside>
 <div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#8fe6bf"/><path d="M7 9v14l9-7V9zm11 7v7h7V9z" fill="#143329"/></svg>Workspace</div>
 <button class="primary" id="new" data-icon="plus">新建会话</button>
+<button id="ssh" data-kind="ssh" data-icon="pc">SSH 连接</button>
+<button id="openChat" data-icon="chat">直连聊天</button>
 <button id="next" data-icon="bell">待处理 <b id="count"></b><kbd>Alt N</kbd></button>
 <nav></nav>
 <section id="voicePreview" aria-label="语音输入" hidden>
@@ -31,8 +36,10 @@
 <button id="settings" data-icon="tune">连接设置</button>
 </aside>
 <main>
-<header><span id="crumb"></span><div id="layouts"></div></header>
-<section id="grid"></section>
+<header><button id="toggle" data-icon="sidebar" aria-label="切换侧边栏" title="切换侧边栏"></button><span id="crumb"></span><div id="layouts"></div></header>
+<section id="grid">
+  <div id="handle" role="separator" aria-label="调整分屏宽度" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" tabindex="0" hidden></div>
+</section>
 <section id="empty">
 <div class="welcome">
 <svg viewBox="0 0 160 106" width="155" fill="none" stroke-width="1.6">
@@ -44,30 +51,61 @@
 <circle cx="68" cy="42" r="1" stroke="#87d8b1"/><circle cx="74" cy="42" r="1" stroke="#87d8b1"/>
 </svg>
 <h1>打开第一个会话</h1>
-<p>连接工作机，或直接使用本地 WSL。</p>
+<p>通过 agent-done 直连工作机，或打开终端。</p>
 <div class="actions">
-<button data-kind="native" data-icon="code">Codex · Windows Terminal</button>
-<button data-kind="shell" data-icon="terminal">远程 Shell</button>
-<button data-kind="local" data-icon="pc">本地 WSL</button>
+<button data-kind="chat" data-icon="chat">Codex · 直连聊天</button>
+<button data-kind="codex" data-icon="code">Codex · SSH</button>
+<button data-kind="ssh" data-icon="terminal">远程 Shell</button>
+<button data-kind="local" data-icon="pc">本地终端</button>
 </div>
 </div>
 </section>
 </main>
-<footer><span id="status"></span><span id="note"></span><button id="voice" disabled data-icon="mic"><span id="voiceName">BBDK 未接入</span><span id="voiceStatus"></span></button></footer>
+<footer><span id="status"></span><span id="note"></span><span id="size"></span><button hidden id="voice" data-icon="mic"><span id="voiceName">连接 BBDK（WSL）</span><span id="voiceStatus"></span></button></footer>
 <dialog>
 <form>
 <div class="row"><strong id="title"></strong><button type="button" id="cancel" data-icon="x" title="取消"></button></div>
+<button type="button" id="settingsChat" data-icon="chat">配对与直连聊天</button>
 <div id="creation">
-<label>类型<select id="kind"><option value="native">Codex · Windows Terminal</option><option value="codex">远程 Codex · Screen 兼容模式</option><option value="shell">远程 Shell</option><option value="local">本地 WSL</option></select></label>
-<label>会话名称<input id="name" maxlength="44" placeholder="留空自动命名"></label>
+<label>类型<select id="kind">
+  <option value="local">本地终端</option>
+  <option value="ssh">SSH · 远程 Shell</option>
+  <option value="codex">SSH · 远程 Codex</option>
+  <option value="chat">Codex · 直连聊天</option>
+  <optgroup label="兼容会话" id="compat">
+    <option value="screen-shell">Screen · 远程 Shell</option>
+    <option value="screen-codex">Screen · 远程 Codex</option>
+  </optgroup>
+</select></label>
+<div id="chatSetup" hidden>
+  <div class="row"><span id="station"></span><button type="button" id="reloadChat" data-icon="reconnect">刷新</button></div>
+  <button id="rePair" type="button" hidden>查看公钥与重新配对</button>
+  <div id="pairing" hidden>
+    <p>把本机公钥交给工作站管理员登记。只粘贴从可信渠道收到的配对码。</p>
+    <label for="publicKey">本机公钥</label>
+    <div class="row"><input id="publicKey" readonly spellcheck="false"><button type="button" id="copyKey" data-icon="copy">复制公钥</button></div>
+    <label>工作站配对码<input id="pairCode" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴配对码"></label>
+  </div>
+  <label id="chatTarget" hidden>工作站会话<select id="chatSession"></select></label>
+  <div id="chatWarning" role="alert"></div>
+</div>
+<label id="nameField">会话名称<input id="name" maxlength="44" placeholder="留空自动命名"></label>
 </div>
 <div id="remote">
-<label>SSH 目标<input id="host" required spellcheck="false" placeholder="user@host"></label>
+<label>SSH 目标<input id="host" required spellcheck="false" placeholder="user@host 或 SSH 别名" autocapitalize="none" autocomplete="off"></label>
 <label>工作目录<input id="cwd" required spellcheck="false" placeholder="~"></label>
 </div>
 <p id="hint"></p>
 <button class="primary" id="submit"></button>
 </form>
+</dialog>
+<dialog id="question">
+  <form method="dialog">
+    <h2></h2>
+    <p></p>
+    <input maxlength="44" aria-label="会话名称">
+    <div class="actions"><button type="button">取消</button><button class="primary" value="ok">确定</button></div>
+  </form>
 </dialog>
 </body>
 </html>

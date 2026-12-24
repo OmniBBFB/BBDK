@@ -14,14 +14,7 @@ const path = require('node:path');
       failures.push(e);
     });
     page.setDefaultTimeout(3000);
-    await page.addInitScript(() => {
-      const webview = new EventTarget();
-      window.log = [];
-      webview.postMessage = (m) => window.log.push(m);
-      window.chrome ??= {};
-      window.chrome.webview = webview;
-      window.emit = (data) => webview.dispatchEvent(new MessageEvent('message', { data }));
-    });
+    await page.addInitScript(require('./tauri.cjs'), 'Win32');
     await page.goto(
       pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname, '../app/index.html'))).href,
     );
@@ -84,10 +77,10 @@ const path = require('node:path');
     await emit({ op: 'voiceState', id: info.id, connected: true });
     assert.equal(await stage.textContent(), '预览未连接');
     assert.match(await page.locator('#voiceStatus').textContent(), /输入已连接/);
-    await emit({ op: 'nativeReady', id: info.id });
+    await emit({ op: 'output', id: info.id, data: Buffer.from('ready').toString('base64') });
     await snap('idle', '', 0);
     assert.equal(await stage.textContent(), '语音就绪');
-    await page.click('#new');
+    await page.click('#ssh');
     assert.equal(await page.inputValue('#host'), 'work');
     await page.selectOption('#kind', 'local');
     await page.click('#submit');

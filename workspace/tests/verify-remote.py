@@ -1,0 +1,188 @@
+"""Exercise Workspace against an isolated Linux agent-done relay, workstation and Codex."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+import http.server
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pair import prepare
+
+
+class LocalModel(http.server.BaseHTTPRequestHandler):
+    """Return fixed Responses events so the test never needs an account or paid inference."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers['Content-Length']))
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        item = dict(type='message', id='msg_1', role='assistant', status='completed',
+                    content=[dict(type='output_text', text='工作站回复 OK')])
+        response = dict(id='resp_1', object='response', status='completed', output=[item])
+        for event, fields in [
+            ('response.created', dict(response=dict(response, output=[], status='in_progress'))),
+            ('response.output_item.added', dict(output_index=0, item=dict(item, content=[], status='in_progress'))),
+            ('response.output_item.done', dict(output_index=0, item=item)),
+            ('response.completed', dict(response=response)),
+        ]:
+            data = json.dumps(dict(type=event, **fields))
+            self.wfile.write(f'event: {event}\ndata: {data}\n\n'.encode())
+
+
+@contextmanager
+def process(args, directory, env):
+    with subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          start_new_session=True) as p:
+        try:
+            yield p
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    p.wait(4)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+
+
+def rpc(p, method, **params):
+    request = dict(op='remote', id=str(uuid4()), method=method, params=params)
+    p.stdin.write(json.dumps(request).encode() + b'\n')
+    p.stdin.flush()
+    while True:
+        msg = json.loads(p.stdout.readline())
+        if msg['op'] == 'remoteChanged':
+            continue
+        assert msg['id'] == request['id'] and msg['op'] == 'remote'
+        if 'error' in msg:
+            raise RuntimeError(method, msg['error'])
+        return msg['result']
+
+
+def intent():
+    return dict(idempotency_key=str(uuid4()), expires_at_ms=int(time.time() * 1000) + 120000)
+
+
+def verify(path, binaries, helper, browser):
+    agent = binaries / 'agent-done'
+    relay = binaries / 'agent-done-relay'
+    cert = path / 'cert.pem'
+    key = path / 'key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-keyout', key, '-out', cert, '-subj', '/CN=localhost',
+                    '-addext', 'subjectAltName=IP:127.0.0.1'], check=True, stderr=subprocess.PIPE)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        address = '127.0.0.1:' + str(s.getsockname()[1])
+    config = path / '.config' / 'agent-done' / 'remote.json'
+    config.parent.mkdir(parents=True)
+    home = path / '.codex'
+    control = home / 'app-server-control' / 'app-server-control.sock'
+    control.parent.mkdir(parents=True)
+    env = dict(PATH=os.environ['PATH'], HOME=str(path), CODEX_HOME=str(home),
+               XDG_CONFIG_HOME=str(path / '.config'), XDG_RUNTIME_DIR=str(path), SSL_CERT_FILE=str(cert))
+    with ExitStack() as stack:
+        model = stack.enter_context(http.server.ThreadingHTTPServer(('127.0.0.1', 0), LocalModel))
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        stack.callback(model.shutdown)
+        (home / 'config.toml').write_text(
+            'model_provider="localtest"\nmodel="gpt-5"\n[model_providers.localtest]\nname="stub"\n'
+            f'base_url="http://127.0.0.1:{model.server_port}/v1"\nwire_api="responses"\n')
+        client = stack.enter_context(process([helper], path, env))
+        info = rpc(client, 'info')
+        assert not info['paired']
+        profile = Path(env['XDG_CONFIG_HOME']) / 'Workspace' / 'remote.json'
+        assert profile.parent.stat().st_mode & 0o777 == 0o700
+        assert profile.stat().st_mode & 0o777 == 0o600
+        credential = json.loads(subprocess.check_output([relay, 'credential'], env=env))
+        subprocess.run([agent, 'remote', 'keygen', '-out', path / 'key.json'], env=env,
+                       check=True, stdout=subprocess.DEVNULL)
+        station = dict(relay_url='wss://' + address + '/v1/connect', device_id='station',
+                       token=credential['token'], private_key=json.loads((path / 'key.json').read_text())['private_key'],
+                       peers={}, control_peers=[])
+        config.write_text(json.dumps(station))
+        config.chmod(0o600)
+        invite = prepare(config, 'windows', info['public_key'], helper)
+        station.update(peers=invite['peer'], control_peers=['windows'])
+        config.write_text(json.dumps(station))
+        registry = path / 'registry.json'
+        registry.write_text(json.dumps(dict(devices=[
+            dict(id='station', role='workstation', token_sha256=credential['token_sha256'], allow=['windows']),
+            invite['relay_device']])))
+        stack.enter_context(process([relay, 'serve', '-listen', address, '-tls-cert', cert, '-tls-key', key,
+                                     '-config', registry], path, env))
+        stack.enter_context(process(['codex', 'app-server', '--listen', 'unix://' + str(control)], path, env))
+        stack.enter_context(process([agent, 'serve'], path, env))
+        for _ in range(100):
+            if control.is_socket():
+                break
+            time.sleep(.1)
+        assert control.is_socket(), 'isolated Codex socket not ready'
+        if browser:
+            client.stdin.close()
+            assert client.wait(5) == 0
+            data = dict(config=env['XDG_CONFIG_HOME'], cert=str(cert),
+                        publicKey=info['public_key'], code=invite['code'])
+            subprocess.run(['node', ROOT / 'tests/verify-direct.cjs', helper], input=json.dumps(data),
+                           text=True, check=True, timeout=50)
+            return
+
+        for retry in range(16):
+            try:
+                paired = rpc(client, 'pair', code=invite['code'])
+                break
+            except RuntimeError as err:
+                if err.args[1] not in ('offline', 'connection') or retry == 15:
+                    raise
+                time.sleep(.25)
+        assert paired['paired'] and paired['public_key'] == info['public_key']
+        assert rpc(client, 'workstation.capabilities')['can_create_session']
+        create = intent()
+        created = rpc(client, 'sessions.create', **create)
+        assert created['status'] == 'created', created
+        assert rpc(client, 'sessions.create.status', **create) == created
+        session = created['session_id']
+        rows = rpc(client, 'sessions.list')['items']
+        assert len(rows) == 1 and rows[0]['session_id'] == session and rows[0]['cwd'] == str(path)
+        assert rows[0]['can_send_message']
+        print('PASS trusted pairing, new Codex thread in temporary HOME, status and list', flush=True)
+        send = dict(session_id=session, **intent())
+        sent = rpc(client, 'messages.send', text='测试直连', **send)
+        assert sent['status'] == 'accepted', sent
+        assert rpc(client, 'messages.status', **send) == sent
+        client.stdin.close()
+        assert client.wait(5) == 0
+        client = stack.enter_context(process([helper], path, env))
+        assert rpc(client, 'info') == paired
+        assert profile.stat().st_mode & 0o777 == 0o600
+        for _ in range(40):
+            history = rpc(client, 'history.page', session_id=session)['items']
+            if len(history) >= 2:
+                break
+            time.sleep(.25)
+        assert [(m['role'], m['text']) for m in history] == [
+            ('assistant', '工作站回复 OK'), ('user', '测试直连')], history
+        print('PASS message accepted, client restart, same pairing and assistant/user history')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binaries', type=Path, help='directory with agent-done and agent-done-relay')
+    parser.add_argument('--browser', action='store_true', help='drive WebView UI with Chromium')
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='ws-ad-') as directory:
+        path = Path(directory)
+        helper = path / 'workspace-remote'
+        subprocess.run(['go', 'build', '-buildvcs=false', '-o', helper, '.'], cwd=ROOT / 'remote', check=True)
+        verify(path, args.binaries.resolve(), helper, args.browser)

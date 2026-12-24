@@ -1,0 +1,130 @@
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
+const path = require('node:path');
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    for (const platform of ['MacIntel','Linux x86_64','Win32']) {
+      const page = await browser.newPage({ viewport: { width: 1140, height: 740 } });
+      const errors = [];
+      page.on('pageerror', e => errors.push(e.message));
+      page.setDefaultTimeout(3500);
+      await page.addInitScript(require('./tauri.cjs'), platform);
+      await page.goto(pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname,'../app/index.html'))).href);
+      const commands = op => page.evaluate(name => calls.filter(m => m.op === name), op);
+      const opened = () => commands('open_pty');
+      const writes = () => commands('input_pty');
+      const bar = title => page.locator('article.current button[title="' + title + '"]');
+      const stream = (id,text) => page.evaluate(({id,text}) => {
+        outputs.get(id).onmessage(new TextEncoder().encode(text).buffer);
+      },{id,text});
+      const [local] = await opened();
+      assert.equal(local.target.kind,'local');
+      assert(local.cols>80 && local.rows>20);
+      assert.equal(await page.isVisible('#voice'),platform==='Win32');
+      assert.equal(await page.locator('#kind option[value=wsl]').count(),Number(platform==='Win32'));
+      assert.equal(await page.locator('#kind option[value=managed]').count(),Number(platform==='Win32'));
+      const sidebar = page.getByRole('complementary');
+      assert.equal(await sidebar.getByRole('button',{name:'字宽测试',exact:true}).count(),0);
+      assert(await sidebar.getByRole('button',{name:'连接设置',exact:true}).isVisible());
+      await page.keyboard.press('a');
+      assert.deepEqual((await writes()).at(-1),{op:'input_pty', id:local.id, data:'a'});
+      await stream(local.id,'你好✅\r\n✅END\r\n🤖END\r\n▀▄█─·中文END\x1b[2;3HXYZ\x1b[3;3HXYZ\x1b[4;10HXYZ');
+      await page.waitForFunction(id => calls.some(m => m.op==='ack_pty' && m.id===id),local.id);
+      assert.deepEqual(await page.evaluate(() => {
+        const term=views.get(data.active).term;
+        term.select(0,0,6);
+        return [0,1,2,3].map(i => term.buffer.active.getLine(i).translateToString(true));
+      }), ['你好✅','✅XYZ','🤖XYZ','▀▄█─·中文XYZ']);
+      await bar('复制选区').click();
+      assert.equal((await commands('clipboard_write')).at(-1).text,'你好✅');
+      await bar('粘贴').click();
+      assert.equal((await writes()).at(-1).data,'你好✅');
+      if(platform!=='MacIntel'){
+        await page.evaluate(() => {window.clip='paste once'});
+        await page.keyboard.press('Control+Shift+v');
+        assert.equal((await writes()).filter(m=>m.data==='paste once').length,1);
+      }
+      await page.evaluate(() => {window.clip='one\ntwo'});
+      await bar('粘贴').click();
+      await page.click('#question button[type=button]');
+      assert.equal((await writes()).filter(m=>m.data.includes('two')).length,0);
+      await page.click('#toggle');
+      await page.waitForFunction(cols => calls.some(c => c.op==='resize_pty' && c.cols>cols),local.cols);
+      await page.click('#toggle');
+      await page.keyboard.press(platform==='MacIntel'?'Meta+d':'Control+Shift+d');
+      assert.equal((await opened()).length,2);
+      const split = page.locator('#handle');
+      const rect = await split.boundingBox();
+      await page.mouse.move(rect.x+5,rect.y+60);
+      await page.mouse.down();
+      await page.mouse.move(rect.x+110,rect.y+60);
+      await page.mouse.up();
+      assert(Number(await split.getAttribute('aria-valuenow'))>55);
+      await split.dblclick();
+      assert.equal(await split.getAttribute('aria-valuenow'),'50');
+      await page.click('#ssh');
+      await page.fill('#host','user@host');
+      await page.fill('#cwd','~/work tree');
+      await page.click('#submit');
+      const ssh=(await opened()).at(-1);
+      assert.equal(ssh.target.kind,'ssh');
+      assert.equal(ssh.target.host,'user@host');
+      assert.equal(ssh.target.cwd,'~/work tree');
+      await page.click('#ssh');
+      await page.selectOption('#kind','codex');
+      await page.click('#submit');
+      const codex=(await opened()).at(-1);
+      assert.equal(codex.target.kind,'codex');
+      assert.equal(codex.target.host,'user@host');
+      await stream(codex.id,'');
+      await bar('重新连接').click();
+      const next=(await opened()).at(-1);
+      assert.notEqual(next.id,codex.id);
+      await stream(codex.id,'stale');
+      await stream(next.id,'new');
+      await page.waitForFunction(id=>calls.some(c=>c.op==='ack_pty' && c.id===id),next.id);
+      assert.equal(await page.evaluate(() =>
+        views.get(data.active).term.buffer.active.getLine(0).translateToString(true)), 'new');
+      await bar('移除会话').click();
+      await page.click('#question .primary');
+      await page.waitForFunction(() => calls.some(m => m.op==="close_pty"));
+      assert.equal((await commands('close_pty')).at(-1).id,next.id);
+      assert.deepEqual(await commands('helper_send'),[]);
+      await page.click('#ssh');
+      await page.selectOption('#kind','screen-codex');
+      await page.click('#submit');
+      if(platform==='Win32'){
+        const [{message}]=await commands('helper_send');
+        assert.equal(message.op,'open');
+        assert.equal(message.kind,'codex');
+        assert.match(message.id,/^[a-f0-9]{12}$/);
+      }else{
+        const {target}=(await opened()).at(-1);
+        assert.equal(target.kind,'screen-codex');
+        assert.match(target.session,/^[a-f0-9]{12}$/);
+      }
+      await page.reload();
+      assert.deepEqual(await opened(),[]);
+      assert.deepEqual(await commands('helper_send'),[]);
+      assert.equal(await page.locator('article:not([hidden])').count(),2);
+      // At the narrowest split, restored panes also need room for reconnect.
+      const handle = await split.boundingBox();
+      await page.mouse.move(handle.x+5,handle.y+60);
+      await page.mouse.down();
+      await page.mouse.move(260,handle.y+60);
+      await page.mouse.up();
+      for (const width of [1140,700]) {
+        await page.setViewportSize({width,height:560});
+        const toolbar = page.locator('#grid article:first-child .bar');
+        assert(await toolbar.evaluate(el => el.scrollWidth <= el.clientWidth &&
+          el.querySelector('.ellipsis').clientWidth >= 42), 'pane title and actions must fit');
+      }
+      assert.deepEqual(errors,[]);
+      await page.close();
+      console.log('PASS',platform,'PTY, resize, Unicode, clipboard, split, SSH, Codex, Screen and explicit reconnect');
+    }
+  } finally { await browser.close(); }
+})().catch(e=>{ console.error(e); process.exitCode=1; });

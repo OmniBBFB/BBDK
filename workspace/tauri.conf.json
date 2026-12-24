@@ -1,0 +1,23 @@
+{
+  "productName": "Workspace",
+  "version": "0.1.0",
+  "identifier": "dev.bbdk.workspace",
+  "build": {
+    "frontendDist": [
+      "app/index.html", "app/style.css", "app/desktop.js", "app/ui.js", "app/chat.js",
+      "app/xterm.js", "app/xterm.css", "app/addon-fit.js", "app/addon-unicode11.js"
+    ]
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "title": "Workspace", "create": false,
+      "width": 1140, "height": 740, "minWidth": 700, "minHeight": 460,
+      "center": true
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'"
+    }
+  },
+  "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.png", "icons/icon.ico"], "macOS": { "minimumSystemVersion": "12.0" } }
+}

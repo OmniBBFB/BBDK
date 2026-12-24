@@ -16,3 +16,15 @@
 /panes.png
 /voice.json
 /app/voice.json
+
+/Workspace.Remote.exe
+/Workspace-Setup-x64.exe
+/remote/remote
+/Workspace-win-x64.zip
+
+# Tauri host and distributions
+/target/
+/gen/
+/dist/
+/app/addon-unicode11.js
+/licenses/addon-unicode11.txt
