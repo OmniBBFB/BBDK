@@ -12,9 +12,10 @@ const path = require('node:path');
     page.on('pageerror',error=>errors.push(error.message));
     await page.addInitScript(require('./tauri.cjs'),'Win32');
     await page.addInitScript(()=>{
+      window.directID='740ce005-c005-4a66-bbf2-64fd39fc42f7';
       if(!localStorage.getItem('workspace-v3')){
         const sessions=[
-          {id:'111111111111',kind:'chat',name:'聊天 1',thread:'a',workstation:'work',stationKey:'key'},
+          {id:'111111111111',kind:'chat',name:'聊天 1',thread:directID,workstation:'work',stationKey:'key'},
           {id:'222222222222',kind:'managed',name:'托管 Codex 1',host:'work',cwd:'~'},
           {id:'333333333333',kind:'ssh',name:'SSH 1',host:'work',cwd:'~/repo'},
           {id:'555555555555',kind:'codex',name:'Codex 1',host:'work',cwd:'~'},
@@ -29,7 +30,7 @@ const path = require('node:path');
         if(m.op!=='remote')return;
         const reply=result=>queueMicrotask(()=>emit({op:'remote',id:m.id,result}));
         if(m.method==='info')reply({paired:true,workstation:'work',station_key:'key'});
-        if(m.method==='sessions.list')reply({items:['a','b'].map(session_id=>({session_id,title:remoteName,state:'idle'}))});
+        if(m.method==='sessions.list')reply({items:[directID,'b'].map(session_id=>({session_id,title:remoteName,state:'idle'}))});
         if(m.method==='history.page')reply({items:[]});
       };
     });
@@ -125,7 +126,42 @@ const path = require('node:path');
     await page.waitForFunction(()=>calls.some(c=>c.op==='ack_pty'&&c.id===2));
     await expectCurrent('SSH · repo');
     assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/状态 栏 改造|远端最新名称|CLI 改名|gnu-screen/);
+    await page.evaluate(()=>{
+      window.onlineChats=[];
+      window.titleReply=()=>new Promise(resolve=>window.deliverTitles=resolve);
+      window.respond=m=>{
+        if(m.op!=='remote')return;
+        const reply=result=>queueMicrotask(()=>emit({op:'remote',id:m.id,result}));
+        if(m.method==='info')reply({paired:true,workstation:'work',station_key:'key',device_id:'windows'});
+        if(m.method==='sessions.list')reply({items:onlineChats});
+      };
+      emit({op:'remoteChanged'});
+    });
+    await page.waitForFunction(()=>window.deliverTitles);
+    await page.evaluate(()=>{
+      window.onlineChats=[{session_id:directID,title:'重连后标题',state:'idle'}];
+      emit({op:'remoteChanged'});
+    });
+    await row('重连后标题').waitFor();
+    await page.evaluate(()=>deliverTitles({[directID]:'过期回复'}));
+    assert.equal(await row('重连后标题').count(),1);
+    await page.evaluate(()=>{
+      window.onlineChats=[];
+      window.titleReply=()=>({[directID]:'自动补名',b:'不可覆盖手动名'});
+      emit({op:'remoteChanged'});
+    });
+    await row('自动补名').waitFor();
+    assert.equal(await row('自定义').count(),1);
+    assert.ok(await row('自动补名').evaluate(el=>el.title.includes('已断开')));
+    assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/自动补名/);
+    await page.evaluate(()=>{
+      window.onlineChats=[{session_id:'b',state:'running'}];
+      emit({op:'remoteChanged'});
+    });
+    await row('自定义').filter({hasText:'运行中'}).waitFor();
+    const lookup={op:'chat_titles',workstation:'work',peer:'windows',sessions:[await page.evaluate(()=>directID)]};
+    assert.deepEqual(await page.evaluate(()=>calls.filter(c=>c.op==='chat_titles')),[lookup,lookup]);
     assert.deepEqual(errors,[]);
-    console.log('PASS sidebar names, live titles, manual override, reset, SSH and managed thread switch');
+    console.log('PASS sidebar names, live and offline titles, stale replies, manual override, reset, SSH and managed thread switch');
   } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

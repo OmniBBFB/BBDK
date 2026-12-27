@@ -88,6 +88,7 @@ const desktop = (() => {
     windows, mac, linux, listen, send, terminal, nativeAvailable, nativeTerminal,
     voiceResources: thread => api.core.invoke('voice_resources',{thread}),
     manageVoice: request => api.core.invoke('voice_manage',request),
+    chatTitles: async args => api ? api.core.invoke('chat_titles',args) : null,
     chatOutcomes: async sessions => api ? api.core.invoke('chat_outcomes',{sessions}) : null,
     codexQuota: () => api ? api.core.invoke('codex_quota') : null,
     reverseTunnel: action => api.core.invoke('reverse_tunnel',{action}),

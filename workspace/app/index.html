@@ -20,6 +20,7 @@
 <aside>
 <div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#8fe6bf"/><path d="M7 9v14l9-7V9zm11 7v7h7V9z" fill="#143329"/></svg>Workspace</div>
 <button class="primary" id="new" data-icon="plus">新建</button>
+<button id="stationChats" data-icon="chat" title="查看工作站上的会话" hidden>工作站会话</button>
 <button id="next" data-icon="bell">待处理 <b id="count"></b><kbd>Alt N</kbd></button>
 <nav></nav>
 <section id="voicePreview" aria-label="语音输入" hidden>
@@ -118,7 +119,13 @@
     <div class="row"><input id="publicKey" readonly spellcheck="false"><button type="button" id="copyKey" data-icon="copy">复制公钥</button></div>
     <label>工作站配对码<input id="pairCode" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴配对码"></label>
   </div>
-  <label id="chatTarget" hidden>工作站会话<select id="chatSession"></select></label>
+  <div id="chatTarget" hidden>
+    <label for="chatSession">工作站会话</label>
+    <div class="row">
+      <select id="chatSession"></select>
+      <button type="button" id="endSelected" class="endChat" hidden>结束会话</button>
+    </div>
+  </div>
   <div id="chatWarning" role="alert"></div>
 </div>
 <label id="nameField">会话名称<input id="name" maxlength="44" placeholder="留空自动命名"></label>

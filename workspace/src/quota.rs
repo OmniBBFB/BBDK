@@ -41,6 +41,46 @@ pub async fn chat_outcomes(
     .map_err(crate::explain)
 }
 
+#[tauri::command]
+pub async fn chat_titles(
+    app: tauri::AppHandle,
+    workstation: String,
+    peer: String,
+    sessions: Vec<String>,
+) -> Result<Option<Value>, String> {
+    let path = profile(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if [&workstation, &peer]
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 256)
+            || !(1..=4).contains(&sessions.len())
+            || sessions
+                .iter()
+                .any(|id| id.len() != 36 || uuid::Uuid::parse_str(id).is_err())
+        {
+            return None;
+        }
+        let args = json!([workstation, peer, sessions]);
+        let script = format!(
+            "{}\nprint(json.dumps(titles(*{args}),ensure_ascii=False))\n",
+            include_str!("titles.py")
+        );
+        let (_, results) = query(&path, script.as_bytes()).ok()??;
+        let mut titles = json!({});
+        for id in sessions {
+            if let Some(title) = results[&id]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512)
+            {
+                titles[id] = json!(title);
+            }
+        }
+        Some(titles)
+    })
+    .await
+    .map_err(crate::explain)
+}
+
 fn matched_outcomes(sessions: &std::collections::HashMap<String, i64>, results: &Value) -> Value {
     let mut selected = json!({});
     for (id, updated) in sessions {

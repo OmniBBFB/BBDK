@@ -141,6 +141,10 @@ button:disabled{opacity:.6;cursor:default}
 #chatSetup button,.chat button{padding:6px 9px;font-size:13px}
 #chatSetup p{margin:8px 0;font-size:13px}
 #chatSetup label{margin-top:10px}
+#chatSession{min-width:0}
+#chatSetup .endChat{margin-top:7px}
+.endChat:hover,.bar .endChat:hover{color:#ffb2a7;background:#ff89751a}
+#question .primary.endChat{background:#ffb2a7;color:#391810}
 #publicKey{font:13px Consolas,monospace;min-width:0;user-select:text}
 #chatWarning:not(:empty){color:var(--amber);font-size:13px;line-height:1.55;margin-top:9px}
 .chat{

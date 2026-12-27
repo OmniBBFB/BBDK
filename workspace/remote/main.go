@@ -99,7 +99,7 @@ func (c *client) handle(r request) (any, string) {
 		return c.device.info(), ""
 	case "pair":
 		return c.pair(ctx, r.Params)
-	case "workstation.capabilities", "sessions.list", "history.page", "sessions.create", "sessions.create.status", "messages.send", "messages.steer", "messages.status":
+	case "workstation.capabilities", "sessions.list", "sessions.close", "sessions.closed", "history.page", "sessions.create", "sessions.create.status", "messages.send", "messages.steer", "messages.status":
 	default:
 		return nil, "invalid_request"
 	}

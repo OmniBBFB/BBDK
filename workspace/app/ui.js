@@ -134,9 +134,12 @@ function title(s) {
   if(isLocal(s.kind))return types[s.kind];
   return s.host+'  /  '+s.cwd;
 }
-function ask(title,details,value,retry) {
+function ask(title,details,value,retry,confirmLabel) {
   const prompt=$('#question'), input=prompt.querySelector('input');
   prompt.querySelector('h2').textContent=title;
+  const confirm=prompt.querySelector('[value=ok]');
+  confirm.textContent=confirmLabel||'确定';
+  confirm.classList.toggle('endChat',!!confirmLabel);
   prompt.querySelector('p').textContent=details;
   input.hidden=value===undefined;
   input.value=value||'';
@@ -514,6 +517,15 @@ async function reconnectPane(v) {
   select(s.id);
   start(s);
 }
+function removePane(v,focus=false) {
+  const s=v.session;
+  if(views.get(s.id)!==v)return;
+  v.dispose();
+  sessions.splice(sessions.indexOf(s),1);
+  data.visible=data.visible.filter(id=>id!==s.id);
+  if(data.active===s.id)data.active=data.visible[0]||sessions[0]?.id||null;
+  layout(focus);
+}
 function createView(s) {
   const native=supportsNative(s.kind)&&nativeNames.get(s.renderer);
   const direct=s.kind==='chat', screen=s.kind.startsWith('screen-');
@@ -564,21 +576,18 @@ function createView(s) {
   }
   const flag=action(bar,'flag','切换待处理标记',()=>{s.wait=!s.wait;refresh()});
   const reconnect=action(bar,'reconnect',direct?'刷新聊天':'重新连接',()=>reconnectPane(v));
-  action(bar,'x','移除会话',async()=>{
-    const warning=direct?'未发送的内容会丢失。工作站会话仍然保留。':
+  const endChat=direct&&add(bar,'button','endChat','结束会话');
+  action(bar,'x',direct?'从本机移除':'移除会话',async()=>{
+    const warning=direct?'未发送的内容会丢失。'+(v.agentPhase==='closed'?'':'工作站会话仍然保留。'):
       screen?'远端 Screen 会保留，可通过 screen -r ws-'+s.id+' 恢复。':
       '连接将断开，正在运行的命令可能中止。';
-    if(!await ask('移除「'+displayName(s)+'」？',warning))return;
-    v.dispose();
-    sessions.splice(sessions.indexOf(s),1);
-    data.visible=data.visible.filter(id=>id!==s.id);
-    if(data.active===s.id)data.active=data.visible[0]||sessions[0]?.id||null;
-    layout(true);
+    if(!await ask((direct?'从本机移除':'移除')+'「'+displayName(s)+'」？',warning))return;
+    removePane(v,true);
   });
   const error=add(el,'div','error');
   error.hidden=true;
   const container=add(el,'div',direct?'chat':'term');
-  const v={session:s,container,label,el,error,dot,flag,reconnect,native,phase:'准备中',
+  const v={session:s,container,label,el,error,dot,flag,reconnect,native,endChat,phase:'准备中',
     dispose(){
       v.connection?.close();
       observer.disconnect();
@@ -900,7 +909,7 @@ if(!desktop.windows){
   delete modes.wsl;
 }
 const modeButtons=document.querySelectorAll('#modes button');
-function chooseMode(mode){
+function chooseMode(mode,browse=false){
   const {goal,hint,choices}=modes[mode];
   for(const button of modeButtons){
     button.hidden=modes[button.dataset.mode]?.goal!==goal;
@@ -910,9 +919,9 @@ function chooseMode(mode){
   kindSelect.replaceChildren(...Object.entries(choices).map(([value,label])=>new Option(label,value)));
   $('#advanced').open=false;
   $('#advanced').hidden=kindSelect.options.length===1;
-  renderKind();
+  renderKind(browse);
 }
-function renderKind(){
+function renderKind(browse=false){
   const kind=kindSelect.value, direct=kind==='chat', local=isLocal(kind);
   rendererChoices();
   $('#advanced summary span').textContent=kindSelect.selectedIndex>0?' · '+kindSelect.selectedOptions[0].text:'';
@@ -921,7 +930,7 @@ function renderKind(){
   $('#nameField').hidden=direct;
   $('#submit').disabled=false;
   $('#submit').textContent=modes.tui.choices[kind]?'打开 Codex':'打开终端';
-  if(direct)return chat.setup();
+  if(direct)return chat.setup(false,browse);
   $('#pairCode').value='';
   const hints={
     managed:'使用内置终端，经 WSL 启动 agent-done。连接语音服务后可向托管会话输入。',
@@ -932,11 +941,11 @@ function renderKind(){
     '使用内置终端'+(desktop.windows?'和 WSL':'')+'。远端须安装 Screen，断线后可从原窗格重连。':
     hints[kind]||'';
 }
-kindSelect.onchange=renderKind;
+kindSelect.onchange=()=>renderKind();
 for(const button of modeButtons)button.onclick=()=>{
   if(button.getAttribute('aria-pressed')!=='true')chooseMode(button.dataset.mode);
 };
-function show(view){
+function show(view,browse=false){
   const settings=view==='settings', choosing=view==='choose', creating=!!modes[view];
   hideTunnel();
   $('#goals').hidden=!choosing;
@@ -949,7 +958,7 @@ function show(view){
   $('#cwd').value=data.cwd;
   restoreRenderer();
   $('#submit').hidden=choosing;
-  if(creating)chooseMode(view);
+  if(creating)chooseMode(view,browse);
   else{
     kindSelect.replaceChildren();
     $('#advanced').hidden=true;
@@ -973,6 +982,8 @@ $('#new').onclick=$('#back').onclick=()=>show('choose');
 for(const button of document.querySelectorAll('[data-goal]')){
   button.onclick=()=>show(button.dataset.goal==='terminal'?'local':data.preferChat?'gui':'tui');
 }
+$('#stationChats').hidden=!data.preferChat&&!sessions.some(s=>s.kind==='chat');
+$('#stationChats').onclick=()=>show('gui',true);
 $('#settingsChat').onclick=()=>show('gui');
 $('#settings').onclick=()=>show('settings');
 $('#cancel').onclick=()=>dialog.close();

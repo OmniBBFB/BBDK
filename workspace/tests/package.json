@@ -2,7 +2,7 @@
   "name": "workspace-ui-tests",
   "private": true,
   "scripts": {
-    "test": "node verify-terminal.cjs && node verify-native.cjs && node verify-focus.cjs && node verify-activity.cjs && node verify-status-inputs.cjs && node verify-preview.cjs && node verify-monitor.cjs && node verify-follow.cjs && node verify-chat.cjs && node verify-names.cjs && node verify-tunnel.cjs && node verify-quota.cjs"
+    "test": "node verify-terminal.cjs && node verify-native.cjs && node verify-focus.cjs && node verify-activity.cjs && node verify-status-inputs.cjs && node verify-preview.cjs && node verify-monitor.cjs && node verify-follow.cjs && node verify-chat.cjs && node verify-close.cjs && node verify-names.cjs && node verify-tunnel.cjs && node verify-quota.cjs"
   },
   "devDependencies": {
     "playwright-core": "1.59.1"

@@ -41,6 +41,9 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
                     if self.server.release.exists():
                         break
                     time.sleep(.05)
+        # A confirmed interrupt cancels the streaming request before we release it.
+        if getattr(self.server, 'interrupted', False):
+            return
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -90,6 +93,62 @@ def intent():
     return dict(idempotency_key=str(uuid4()), expires_at_ms=int(time.time() * 1000) + 120000)
 
 
+def wait_for_session(client, session, state):
+    for _ in range(30):
+        rows = rpc(client, 'sessions.list')['items']
+        for row in rows:
+            if row['session_id'] == session and row['state'] == state and row.get('can_close_session'):
+                return row
+        time.sleep(.2)
+    raise AssertionError((session, state, rows))
+
+
+def verify_close(path, client, second, session, model):
+    # Only a positive close record permits pruning a saved pane. A stale or missing
+    # session alone could just mean a disconnected workstation.
+    # Let the relay's one-second frame budget reset after the startup burst.
+    time.sleep(1.05)
+    survivor = rpc(second, 'sessions.create', **intent())['session_id']
+    wait_for_session(second, session, 'idle')
+    wait_for_session(client, survivor, 'idle')
+    query = dict(session_ids=[session, survivor, 'never-seen'])
+    assert rpc(client, 'sessions.closed', **query)['session_ids'] == []
+    close = dict(session_id=session, **intent())
+    closed = dict(status='closed', session_id=session)
+    assert rpc(second, 'sessions.close', **close) == closed
+    assert rpc(second, 'sessions.close', **close) == closed
+    assert rpc(client, 'sessions.closed', **query)['session_ids'] == [session]
+    assert [row['session_id'] for row in rpc(client, 'sessions.list')['items']] == [survivor]
+    rollout, = (path / '.codex' / 'sessions').rglob(f'*{session}.jsonl')
+    text = rollout.read_text()
+    assert '测试直连' in text and '工作站回复 OK' in text
+    print('PASS second device closed an idle chat, other chat and Codex history intact', flush=True)
+
+    time.sleep(1.05)
+    model.release = path / 'release'
+    try:
+        assert rpc(second, 'messages.send', session_id=survivor, text='浏览器直连测试',
+                   **intent())['status'] == 'accepted'
+        running = wait_for_session(client, survivor, 'running')
+        turn = running['close_turn_id']
+        for extra in [{}, {'expected_turn_id': 'stale'}]:
+            try:
+                rpc(client, 'sessions.close', session_id=survivor, **extra, **intent())
+            except RuntimeError as err:
+                assert err.args[1] == 'busy', err
+            else:
+                raise AssertionError('closed a running session without matching confirmation')
+        assert wait_for_session(second, survivor, 'running')['close_turn_id'] == turn
+        result = rpc(client, 'sessions.close', session_id=survivor, expected_turn_id=turn, **intent())
+        assert result == dict(status='closed', session_id=survivor), result
+        model.interrupted = True
+        assert rpc(second, 'sessions.list')['items'] == []
+        assert set(rpc(second, 'sessions.closed', **query)['session_ids']) == {session, survivor}
+        print('PASS reverse direction, stale confirmation rejected, exact turn interrupted and closed')
+    finally:
+        model.release.touch()
+
+
 def verify(path, binaries, helper, browser):
     agent = binaries / 'agent-done'
     relay = binaries / 'agent-done-relay'
@@ -131,12 +190,21 @@ def verify(path, binaries, helper, browser):
         config.write_text(json.dumps(station))
         config.chmod(0o600)
         invite = prepare(config, 'windows', info['public_key'], helper)
-        station.update(peers=invite['peer'], control_peers=['windows'])
+        invitations = [invite]
+        if not browser:
+            other_env = dict(env, XDG_CONFIG_HOME=str(path / 'other-device'))
+            second = stack.enter_context(process([helper], path, other_env))
+            second_key = rpc(second, 'info')['public_key']
+            invitations.append(prepare(config, 'second', second_key, helper))
+        for invitation in invitations:
+            station['peers'].update(invitation['peer'])
+        station['control_peers'] = list(station['peers'])
         config.write_text(json.dumps(station))
         registry = path / 'registry.json'
         registry.write_text(json.dumps(dict(devices=[
-            dict(id='station', role='workstation', token_sha256=credential['token_sha256'], allow=['windows']),
-            invite['relay_device']])))
+            dict(id='station', role='workstation', token_sha256=credential['token_sha256'],
+                 allow=station['control_peers']),
+            *(invitation['relay_device'] for invitation in invitations)])))
         stack.enter_context(process([relay, 'serve', '-listen', address, '-tls-cert', cert, '-tls-key', key,
                                      '-config', registry], path, env))
         stack.enter_context(process(['codex', 'app-server', '--listen', 'unix://' + str(control)], path, env))
@@ -205,6 +273,8 @@ def verify(path, binaries, helper, browser):
         assert [(m['role'], m['text']) for m in history] == [
             ('assistant', '工作站回复 OK'), ('user', '测试直连')], history
         print('PASS message accepted, client restart, same pairing and assistant/user history')
+        assert rpc(second, 'pair', code=invitations[1]['code'])['paired']
+        verify_close(path, client, second, session, model)
 
 
 if __name__ == '__main__':

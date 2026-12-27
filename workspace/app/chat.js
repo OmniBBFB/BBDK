@@ -8,7 +8,7 @@ function chatController(){
     unpaired:'请在「连接设置」中配对工作站。',invalid_pairing:'配对码无效或不属于本机，请重新核对。',
     offline:'工作站离线，请检查 agent-done 服务。',forbidden:'工作站未授权此操作，请检查设备权限。',
     unavailable:'工作站暂时无法处理请求。',connection:'连接失败，请检查网络或刷新重试。',
-    timeout:'连接超时，请刷新重试。',not_found:'该会话已结束。',busy:'会话忙，请稍后再试。',
+    timeout:'连接超时，请刷新重试。',not_found:'工作站当前没有此会话，请刷新确认。',busy:'会话忙，请稍后再试。',
     invalid_request:'请求无效，请核对本机时间和工作站版本。',expired:'操作已过期，请核对本机时间。',
     not_received:'工作站未收到请求，可重新提交。',unknown:'结果尚未确认，请查询状态，避免重复提交。',
     storage:'无法读取或保存本机设备信息，请检查当前用户目录。',
@@ -86,14 +86,77 @@ function chatController(){
   const publicKey=$('#publicKey'), pairCode=$('#pairCode');
   const readOnlyHint='此会话只读，请回原窗口输入。';
   const creation={};
-  let revision=0, device, pairing=false, generation=0;
+  const endSelected=$('#endSelected');
+  let closing=false;
+  function canClose(item){
+    return item?.can_close_session===true && (item.state==='idle'||
+      item.state==='running'&&typeof item.close_turn_id==='string'&&!!item.close_turn_id);
+  }
+  function lock(busy){
+    for(const field of ['#modes','#back','#kind','#cancel','#rePair','#reloadChat','#chatSession','#submit','#pairCode','#name','#endSelected']){
+      $(field).disabled=busy;
+    }
+  }
+  async function closeSession(item,station,pane){
+    if(!canClose(item)||closing||pairing)return;
+    const version=generation, session_id=item.session_id;
+    const running=item.state==='running', title=cleanTitle(item.title)||session_id;
+    const affected=[...views.values()].filter(v=>v.chat&&v.session.thread===session_id&&
+      station.workstation===v.session.workstation&&station.stationKey===v.session.stationKey);
+    const feedback=text=>{if(pane)notice(text);else warning.textContent=text};
+    if(affected.some(v=>v.chat.sending()))return feedback('请等待正在提交的消息返回结果，再结束会话。');
+    const message=(running?'将中断当前任务。':'')+
+      '所有设备都会移除此会话，Codex 历史记录保留。草稿和排队消息将停止发送，请先复制保存。';
+    const local=pane&&displayName(pane.session);
+    const name=local&&local!==title?local+' · '+title:title;
+    closing=true;
+    for(const v of affected)v.chat.hold(true);
+    try{
+      if(!await ask('结束「'+name+'」？',message,undefined,undefined,running?'中断并结束':'结束会话'))return;
+      if(!pane)lock(true);
+      for(const v of affected)v.chat.pauseQueue();
+      const info=await call('info');
+      if(version!==generation||!info.paired||!matches(station,info))throw 'different_station';
+      const latest=pane?pane.chat.current():target.selectedOptions[0]?.item;
+      if(!canClose(latest)||latest.session_id!==session_id||latest.state!==item.state||
+        latest.close_turn_id!==item.close_turn_id||pane&&views.get(pane.session.id)!==pane)throw 'busy';
+      const params={session_id,idempotency_key:requestId(),expires_at_ms:Date.now()+120000};
+      if(running)params.expected_turn_id=item.close_turn_id;
+      const result=await call('sessions.close',params);
+      if(result?.session_id!==session_id||result.status!=='closed')throw 'unknown';
+      if(version!==generation)return;
+      catalogRevision++;
+      for(const v of affected)if(views.get(v.session.id)===v)v.chat.retire();
+      if(!pane)target.selectedIndex=-1;
+      feedback('会话已结束');
+    }catch(code){
+      feedback(code==='busy'?'会话状态已改变或有待办，请刷新后再确认。':
+        ['unknown','connection','timeout','delivery_unknown'].includes(code)?
+        '结束结果未确认，请刷新工作站会话列表。':explain(code));
+    }finally{
+      closing=false;
+      for(const v of affected)v.chat.hold(false);
+      if(!pane){lock(false);describe()}
+      sync(true);
+    }
+  }
+  endSelected.onclick=()=>closeSession(target.selectedOptions[0]?.item,
+    {workstation:device.workstation,stationKey:device.station_key});
+  let revision=0, device, pairing=false, generation=0, canCreate=false;
   function describe(){
     const opening=!!target.value;
+    endSelected.hidden=!canClose(target.selectedOptions[0]?.item);
+    submitButton.disabled=target.selectedIndex<0;
+    if(submitButton.disabled){
+      submitButton.textContent='请选择会话';
+      $('#hint').textContent='请重新选择工作站会话。';
+      return;
+    }
     submitButton.textContent=opening?'打开聊天':creation.query?'查询新建结果':'新建聊天';
     $('#hint').textContent=target.selectedOptions[0]?.dataset.readOnly ? readOnlyHint :
       opening?'连接工作站现有会话，关闭面板后会话仍然保留。':'新会话将在工作站用户主目录启动，无需 WSL 或 SSH。';
   }
-  target.onchange=describe;
+  target.onchange=()=>{warning.textContent='';describe()};
   $('#copyKey').onclick=async()=>{
     publicKey.select();
     try{
@@ -102,11 +165,31 @@ function chatController(){
     }catch{warning.textContent='已选中公钥，请使用系统复制快捷键。'}
   };
   pairCode.oninput=()=>{submitButton.disabled=!pairCode.value.trim()};
-  $('#reloadChat').onclick=()=>setup();
+  $('#reloadChat').onclick=()=>setup(false,target.selectedOptions[0]?.value);
   $('#rePair').onclick=()=>setup(true);
   dialog.addEventListener('close',()=>{revision++;pairCode.value=''});
   dialog.addEventListener('cancel',e=>{if($('#cancel').disabled)e.preventDefault()});
-  async function setup(showKey=false){
+  function renderChoices(records,selected){
+    target.replaceChildren();
+    if(canCreate || creation.query)target.add(new Option(creation.query?'查询上次新建结果':'新建 Codex 会话',''));
+    for(const item of records.values()){
+      const status=labels[item.state]||'未知';
+      const mode=item.can_send_message?'':' · 只读';
+      const title=cleanTitle(item.title);
+      const option=new Option(status+mode+' · '+(title||item.session_id)+' · '+(item.cwd||item.session_id),item.session_id);
+      option.item=item;
+      option.dataset.title=title;
+      if(!item.can_send_message)option.dataset.readOnly='true';
+      target.add(option);
+    }
+    // Never select a neighbour or 'create' when another device retires the selection.
+    if(selected===null)target.selectedIndex=-1;
+    else if(selected!==undefined)target.value=selected;
+    $('#chatTarget').hidden=$('#nameField').hidden=false;
+    describe();
+    if(!target.length)$('#hint').textContent='暂无可用会话。请为本机授予新建会话的权限。';
+  }
+  async function setup(showKey=false,browse){
     const current=++revision;
     const currentDialog=()=>current===revision && $('#kind').value==='chat' && dialog.open;
     $('#rePair').hidden=$('#pairing').hidden=$('#chatTarget').hidden=$('#nameField').hidden=true;
@@ -126,31 +209,15 @@ function chatController(){
         $('#hint').textContent=info.paired?'成功后将替换现有配对。点击刷新返回。':'配对后，可直接与工作站上的 Codex 聊天。';
         return;
       }
+      $('#stationChats').hidden=false;
       $('#station').textContent='已配对 · '+info.workstation;
       $('#rePair').hidden=false;
       const caps=await call('workstation.capabilities');
       if(!currentDialog())return;
       const records=await list();
       if(!currentDialog())return;
-      target.replaceChildren();
-      if(caps.can_create_session || creation.query)target.add(new Option(creation.query?'查询上次新建结果':'新建 Codex 会话',''));
-      for(const item of records.values()){
-        const status=labels[item.state]||'未知';
-        const mode=item.can_send_message?'':' · 只读';
-        const title=cleanTitle(item.title);
-        const option=new Option(status+mode+' · '+(title||item.session_id)+' · '+(item.cwd||item.session_id),item.session_id);
-        option.dataset.title=title;
-        if(!item.can_send_message)option.dataset.readOnly='true';
-        target.add(option);
-      }
-      if(!target.length){
-        warning.textContent='暂无可用会话。请为本机授予新建会话的权限。';
-        submitButton.textContent='打开聊天';
-        return;
-      }
-      $('#chatTarget').hidden=$('#nameField').hidden=false;
-      submitButton.disabled=false;
-      describe();
+      canCreate=caps.can_create_session;
+      renderChoices(records,browse===true?records.keys().next().value:browse||undefined);
     }catch(code){
       if(!currentDialog())return;
       if($('#rePair').hidden)$('#station').textContent='读取配对信息失败';
@@ -160,11 +227,10 @@ function chatController(){
   }
   async function submit(){
     if(submitButton.disabled)return;
-    const lock=busy=>{
-      for(const field of ['#modes','#back','#kind','#cancel','#rePair','#reloadChat','#chatSession','#submit','#pairCode','#name']){
-        $(field).disabled=busy;
-      }
-    };
+    if(closing){
+      warning.textContent='正在结束会话，请稍候。';
+      return;
+    }
     if(!$('#pairing').hidden && [...views.values()].some(v=>v.chat?.sending())){
       warning.textContent='请等待正在提交的消息返回结果，再进行配对。';
       return;
@@ -236,22 +302,43 @@ function chatController(){
     const session_id=session.thread;
     const pending=[];
     let mode='', turn='', readOnly=false, busy=false, status='正在连接', updated, cursor;
-    let target, started, staleDraft=false;
+    let target, started, staleDraft=false, current, held=false;
+    v.endChat.onclick=()=>closeSession(current,session,v);
+    function hold(value){
+      held=value;
+      controls();
+      renderVoice();
+    }
+    function retire(){
+      if(!busy&&!intent.query&&!pending.length&&!input.value)return removePane(v);
+      offline('not_found');
+      v.agentPhase='closed';
+      v.phase=labels.closed;
+      drawQueue();
+      session.wait=false;
+      status='会话已结束，请复制保留的草稿或排队消息，再从本机移除。';
+      readOnly=true;
+      controls();
+      refresh();
+    }
     function controls(){
-      const writable=mode==='idle'||!!turn;
+      const ended=v.agentPhase==='closed';
+      v.endChat.hidden=!canClose(current);
+      v.endChat.disabled=busy||held;
+      const writable=!held&&(mode==='idle'||!!turn);
       if(!writable||busy||intent.query)target=null;
       else if(!target||target.generation!==generation||target.turn!==turn)
         target={kind:'chat',pane:session.id,thread:session_id,generation,turn};
-      hint.textContent=intent.query&&!busy?explain('unknown'):status;
+      hint.textContent=held?'正在确认结束会话…':intent.query&&!busy&&!ended?explain('unknown'):status;
       const label=busy?'请稍候':intent.query?'查询结果':turn?'追加':'发送';
       if(button.title!==label){
         button.title=label;
         button.setAttribute('aria-label',label);
         button.replaceChildren(busy||intent.query||turn?label:arrow);
       }
-      input.readOnly=readOnly||busy||!!intent.query;
+      input.readOnly=readOnly||held||busy||!!intent.query;
       input.placeholder=readOnly?'仅可查看聊天记录':turn?'给当前任务追加指令':'给 Codex 发消息';
-      button.disabled=busy||!intent.query&&(!writable||!input.value.trim());
+      button.disabled=held||ended||busy||!intent.query&&(!writable||!input.value.trim());
     }
     function drawQueue(){
       queue.replaceChildren();
@@ -259,16 +346,16 @@ function chatController(){
         const line=add(queue,'div','row');
         add(line,'span','',entry.state);
         add(line,'span','ellipsis',entry.text).title=entry.text;
-        if(entry.state==='发送中')continue;
+        if(entry.state==='发送中'||v.agentPhase==='closed')continue;
         if(entry.query){
           add(line,'button','','查询结果').onclick=()=>{
-            if(!busy&&!pairing&&v.open)send(entry.text,{entry});
+            if(!busy&&!held&&!pairing&&v.open)send(entry.text,{entry});
           };
           continue;
         }
         if(entry.state==='已暂停'){
           add(line,'button','','继续排队').onclick=()=>{
-            if(!v.open||!mode||pairing)return;
+            if(!v.open||!mode||held||pairing)return;
             entry.state='排队中';
             drawQueue();
             sync(true);
@@ -338,7 +425,7 @@ function chatController(){
           drawQueue();
         }else if(!spoken)input.value='';
         mode=turn='';
-        status='已发送，等待工作站更新…';
+        if(v.agentPhase!=='closed')status='已发送，等待工作站更新…';
         sync(true);
         return 'sent';
       }catch(code){
@@ -397,7 +484,10 @@ function chatController(){
       finally{more.disabled=false}
     };
     function offline(code){
+      if(v.agentPhase==='closed'&&code!=='different_station')return;
+      current=undefined;
       if(code==='different_station'){
+        v.titleRetry=0;
         v.remoteTitle='';
         v.label.title=session.workstation+' · '+session_id;
         body.replaceChildren();
@@ -421,6 +511,7 @@ function chatController(){
     }
     async function update(item,force){
       if(!item)return offline('not_found');
+      current=item;
       const version=generation;
       const waiting=item.state==='waiting';
       if(waiting&&!v.pending)session.wait=true;
@@ -436,6 +527,7 @@ function chatController(){
         v.outcomeAt=undefined;
       }
       v.revision=item.updated_at_ms;
+      v.titleRetry=0;
       v.remoteTitle=cleanTitle(item.title);
       v.label.title=[v.remoteTitle,item.cwd,session_id].filter(Boolean).join(' · ');
       const activity=waiting?'请在工作站或手机处理待办':item.state==='running'?'Codex 正在执行…':'';
@@ -446,7 +538,7 @@ function chatController(){
       if(!v.el.hidden && (force||!v.open||updated!==item.updated_at_ms)){
         try{
           await load();
-          if(version!==generation)return;
+          if(version!==generation||current!==item)return;
           updated=item.updated_at_ms;
           if(!staleDraft)v.error.hidden=true;
         }catch(code){return offline(code)}
@@ -455,7 +547,7 @@ function chatController(){
       // A refresh after acceptance can still show the idle snapshot before this start.
       const next=pending[0];
       if(next?.state==='排队中'&&mode==='idle'&&!started&&!busy&&!intent.query&&
-         !pairing&&views.get(session.id)===v)send(next.text,{entry:next});
+         !pairing&&!held&&!queued&&views.get(session.id)===v)send(next.text,{entry:next});
     }
     async function sendVoice(text){
       const destination=voiceTarget();
@@ -467,7 +559,7 @@ function chatController(){
       }catch{return 'draft'}
       return send(text,{spoken:true});
     }
-    return {input,history,resize,update,offline,pauseQueue,sending:()=>busy,voiceTarget,sendVoice};
+    return {input,history,resize,update,offline,retire,hold,current:()=>current,pauseQueue,sending:()=>busy,voiceTarget,sendVoice};
   }
   // sessions.list folds both success and failure into idle. An optional SSH
   // lookup must match the same thread AND revision, and never block chat.
@@ -502,24 +594,74 @@ function chatController(){
       if(lookupQueued){lookupQueued=false;checkOutcomes()}
     }
   }
+  async function checkTitles(panes,info,records,version){
+    if(!info.device_id||version!==generation)return;
+    const now=Date.now();
+    const missing=panes.filter(v=>v.session.autoName&&matches(v.session,info)&&
+      !records.has(v.session.thread)&&!(v.titleRetry>now)&&views.get(v.session.id)===v).slice(0,4);
+    if(!missing.length)return;
+    const retry=now+60000;
+    for(const v of missing)v.titleRetry=retry;
+    const sessions=missing.map(v=>v.session.thread);
+    const names=await desktop.chatTitles({workstation:info.workstation,peer:info.device_id,sessions}).catch(()=>null);
+    if(!names||version!==generation)return;
+    let changed=false;
+    for(const v of missing){
+      const {id,thread,autoName}=v.session;
+      const title=cleanTitle(names[thread]);
+      if(!title||!autoName||v.open||v.titleRetry!==retry||views.get(id)!==v)continue;
+      v.titleRetry=Infinity;
+      v.remoteTitle=title;
+      v.label.title=[title,v.session.workstation,thread].join(' · ');
+      changed=true;
+    }
+    if(changed)refresh();
+  }
+  // A missing live session can also mean a restart or interrupted connection.
+  // Remove only panes with an explicit close receipt from the same workstation.
+  let catalogRevision=0;
+  async function checkClosed(panes,info,records,version){
+    const current=catalogRevision;
+    const missing=panes.filter(v=>matches(v.session,info)&&!records.has(v.session.thread)&&v.agentPhase!=='closed');
+    for(let i=0;i<missing.length;i+=50){
+      const batch=missing.slice(i,i+50);
+      const session_ids=batch.map(v=>v.session.thread);
+      const result=await call('sessions.closed',{session_ids}).catch(()=>null);
+      if(current!==catalogRevision||version!==generation||!Array.isArray(result?.session_ids))return;
+      for(const v of batch){
+        if(views.get(v.session.id)===v&&!v.open&&result.session_ids.includes(v.session.thread))v.chat.retire();
+      }
+    }
+  }
+  function choosing(){
+    return dialog.open&&$('#kind').value==='chat'&&!$('#chatTarget').hidden&&!target.disabled;
+  }
   let syncing=false, queued=false;
   async function sync(force=false){
     if(pairing)return;
     if(syncing){queued=true;return}
     const panes=[...views.values()].filter(v=>v.chat);
-    if(!panes.length)return;
+    if(!panes.length&&!choosing())return;
     syncing=true;
-    const version=generation;
+    const version=generation, current=++catalogRevision, dialogVersion=revision;
     try{
       const info=await call('info');
       if(version!==generation)return;
       if(!info.paired)throw 'unpaired';
       const records=await list();
+      if(version!==generation||current!==catalogRevision)return;
+      if(dialogVersion===revision&&choosing()&&device.workstation===info.workstation&&device.station_key===info.station_key){
+        renderChoices(records,target.selectedOptions[0]?.value??null);
+      }
       for(const v of panes){
-        if(version!==generation)break;
+        if(version!==generation||current!==catalogRevision)break;
+        if(views.get(v.session.id)!==v)continue;
         if(!matches(v.session,info))v.chat.offline('different_station');
         else await v.chat.update(records.get(v.session.thread),force);
       }
+      if(version!==generation||current!==catalogRevision)return;
+      checkClosed(panes,info,records,version);
+      checkTitles(panes,info,records,version);
     }catch(code){if(version===generation)for(const v of panes)v.chat.offline(code)}
     finally{
       syncing=false;
