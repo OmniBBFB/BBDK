@@ -35,6 +35,11 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
                 reply = '排队消息已执行'
             elif '同轮补充' in prompt:
                 reply = '收到补充'
+                if getattr(self.server, 'hold_steer', False):
+                    for _ in range(400):
+                        if self.server.release.with_name('finish').exists():
+                            break
+                        time.sleep(.05)
             elif '浏览器直连测试' in prompt:
                 # Keep the first request in flight until the browser has both steered and queued.
                 for _ in range(400):
@@ -149,7 +154,86 @@ def verify_close(path, client, second, session, model):
         model.release.touch()
 
 
-def verify(path, binaries, helper, browser):
+def start_voice(stack, path, env):
+    repo = ROOT.parent
+    (path / 'bbdk-speak').symlink_to(repo / 'plugins/bbdk/scripts/speak.py')
+    env['PATH'] = str(path) + os.pathsep + env['PATH']
+    for args in (['marketplace', 'add', str(repo)], ['add', 'bbdk@bbdk-local']):
+        subprocess.run(['codex', 'plugin', *args], cwd=path, env=env, check=True, timeout=25)
+    skill, = (path / '.codex/plugins/cache/bbdk-local').rglob('SKILL.md')
+    player = [sys.executable, '-c', "import sys;open('voice.txt','a').write(sys.stdin.read()+'\\n')"]
+    watch = stack.enter_context(process([sys.executable, '-u', repo / 'chat/watch.py',
+        '--follow-workspace', skill, str(uuid4()), '--', *player], path, env))
+    assert b'Listening' in watch.stdout.readline()
+
+
+def verify_voice(stack, path, client, session, model, env, service, agent):
+    model.release = path / 'release'
+    model.hold_steer = True
+    active = path / '.cache/bbdk-chat/active' / session
+    played = path / 'voice.txt'
+
+    def speak(text, previous=None):
+        for _ in range(100):
+            try:
+                record = json.loads(active.read_text())
+                if record['reply_id'] != previous:
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(.05)
+        else:
+            raise AssertionError('no active voice request')
+        subprocess.run([path / 'bbdk-speak', '--current'], input=text, text=True,
+                       env=dict(env, CODEX_THREAD_ID=session), check=True, timeout=4)
+        for _ in range(100):
+            if played.exists() and played.read_text().strip().endswith(text):
+                return record
+            time.sleep(.05)
+        raise AssertionError('no playback before completion')
+
+    try:
+        assert rpc(client, 'messages.send', session_id=session, text='浏览器直连测试',
+                   voice=True, **intent())['status'] == 'accepted'
+        first = speak('第一句')
+        turn = wait_for_session(client, session, 'running')['steer_turn_id']
+        assert first['turn_id'] == turn
+        service.terminate()
+        service.wait(8)
+        stack.enter_context(process([agent, 'serve'], path, dict(env, AGENT_DONE_RESTORE_MANAGED=session)))
+        for _ in range(40):
+            try:
+                rows = rpc(client, 'sessions.list')['items']
+                if rows:
+                    break
+            except RuntimeError as err:
+                if err.args[1] not in ('connection', 'offline'):
+                    raise
+            time.sleep(.2)
+        else:
+            raise AssertionError('session missing after handover')
+        assert len(rows) == 1 and rows[0]['session_id'] == session
+        assert rows[0]['steer_turn_id'] == turn and rows[0]['can_send_message']
+        history = rpc(client, 'history.page', session_id=session)['items']
+        assert any(row['text'] == '浏览器直连测试' for row in history)
+        assert rpc(client, 'messages.steer', session_id=session, text='同轮补充',
+                   voice=True, expected_turn_id=turn, **intent())['status'] == 'accepted'
+        model.release.touch()
+        assert speak('第二句', first['reply_id'])['turn_id'] == turn
+    finally:
+        model.release.touch()
+        (path / 'finish').touch()
+    wait_for_session(client, session, 'idle')
+    for _ in range(80):
+        if not active.exists():
+            break
+        time.sleep(.05)
+    assert not active.exists()
+    assert played.read_text().splitlines() == ['第一句', '第二句']
+    print('PASS playback before completion, service restart with history, same-turn steer, no replay')
+
+
+def verify(path, binaries, helper, browser, voice):
     agent = binaries / 'agent-done'
     relay = binaries / 'agent-done-relay'
     cert = path / 'cert.pem'
@@ -175,6 +259,8 @@ def verify(path, binaries, helper, browser):
         (home / 'config.toml').write_text(
             'model_provider="localtest"\nmodel="gpt-5"\n[model_providers.localtest]\nname="stub"\n'
             f'base_url="http://127.0.0.1:{model.server_port}/v1"\nwire_api="responses"\n')
+        if voice:
+            start_voice(stack, path, env)
         client = stack.enter_context(process([helper], path, env))
         info = rpc(client, 'info')
         assert not info['paired']
@@ -208,7 +294,7 @@ def verify(path, binaries, helper, browser):
         stack.enter_context(process([relay, 'serve', '-listen', address, '-tls-cert', cert, '-tls-key', key,
                                      '-config', registry], path, env))
         stack.enter_context(process(['codex', 'app-server', '--listen', 'unix://' + str(control)], path, env))
-        stack.enter_context(process([agent, 'serve'], path, env))
+        service = stack.enter_context(process([agent, 'serve'], path, env))
         for _ in range(100):
             if control.is_socket():
                 break
@@ -256,6 +342,8 @@ def verify(path, binaries, helper, browser):
         assert len(rows) == 1 and rows[0]['session_id'] == session and rows[0]['cwd'] == str(path)
         assert rows[0]['can_send_message']
         print('PASS trusted pairing, new Codex thread in temporary HOME, status and list', flush=True)
+        if voice:
+            return verify_voice(stack, path, client, session, model, env, service, agent)
         send = dict(session_id=session, **intent())
         sent = rpc(client, 'messages.send', text='测试直连', **send)
         assert sent['status'] == 'accepted', sent
@@ -280,10 +368,12 @@ def verify(path, binaries, helper, browser):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binaries', type=Path, help='directory with agent-done and agent-done-relay')
-    parser.add_argument('--browser', action='store_true', help='drive WebView UI with Chromium')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--voice', action='store_true', help='test voice playback and an active AD handover')
+    mode.add_argument('--browser', action='store_true', help='drive WebView UI with Chromium')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='ws-ad-') as directory:
         path = Path(directory)
         helper = path / 'workspace-remote'
         subprocess.run(['go', 'build', '-buildvcs=false', '-o', helper, '.'], cwd=ROOT / 'remote', check=True)
-        verify(path, args.binaries.resolve(), helper, args.browser)
+        verify(path, args.binaries.resolve(), helper, args.browser, args.voice)

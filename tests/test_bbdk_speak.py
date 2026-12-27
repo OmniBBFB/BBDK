@@ -70,11 +70,12 @@ class SpeakTest(unittest.TestCase):
         self.assertIn("tools", init["result"]["capabilities"])
         tool, = tools["result"]["tools"]
         self.assertEqual(tool["name"], "speak")
-        self.assertEqual(init["result"]["serverInfo"]["version"], "0.2.0")
+        self.assertEqual(init["result"]["serverInfo"]["version"], "0.3.0")
         self.assertEqual(tool["inputSchema"]["required"], ["text"])
         self.assertEqual(list(tool["inputSchema"]["properties"]), ["text"])
         self.assertNotIn("reply_id", str(tool))
         self.assertFalse(ok["result"].get("isError"))
+        self.assertEqual(ok["result"]["content"][0]["text"], "已提交播放。")
         self.assertTrue(again["result"]["isError"])
         self.assertNotIn(text, str(ok))
         self.assertEqual(self.speech.read_text(encoding="utf-8"), text)
