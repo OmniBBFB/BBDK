@@ -29,7 +29,7 @@ const path = require('node:path');
       id: 'abcdef123456',
       name: 'BBDK 语音会话',
       host: 'work',
-      cwd: '~',
+      follow: false,
       autoOpen: true,
     };
     const stage = page.locator('#voicePhase');
@@ -73,16 +73,21 @@ const path = require('node:path');
     const final = long + '\n最后再确认任务列表。';
     await snap('recording', '未绑定的输入');
     assert.equal(await card.isVisible(), false);
+    const panes = await page.locator('article').count();
     await emit(info);
     await emit({ op: 'voiceState', id: info.id, connected: true });
     assert.equal(await stage.textContent(), '预览未连接');
     assert.match(await page.locator('#voiceStatus').textContent(), /输入已连接/);
-    await emit({ op: 'output', id: info.id, data: Buffer.from('ready').toString('base64') });
+    await page.click('#voiceStatus');
+    assert.equal(await page.locator('article').count(), panes);
+    assert.equal(await page.evaluate(() => log.some((m) => m.op === 'open')), false);
     await snap('idle', '', 0);
     assert.equal(await stage.textContent(), '语音就绪');
-    await page.click('#ssh');
+    await page.click('#new');
+    await page.click('#goals [data-goal=terminal]');
+    await page.click('[data-mode=ssh]');
     assert.equal(await page.inputValue('#host'), 'work');
-    await page.selectOption('#kind', 'local');
+    await page.click('[data-mode=local]');
     await page.click('#submit');
     await page.click('#layouts button:nth-child(2)');
     await page.waitForSelector('article.current .xterm-helper-textarea:focus', { state: 'attached' });
@@ -172,7 +177,7 @@ const path = require('node:path');
     assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('先确认'));
     assert.deepEqual(failures, []);
     console.log(
-      'PASS binding, isolation, 10 phases, clock, no persistence, expand, follow, scrollback, focus, no extra host calls, layout.',
+      'PASS passive fixed profile, isolation, phases, clock, no persistence, expand, follow, scrollback, focus, no extra host calls, layout.',
     );
   } finally {
     await browser.close();

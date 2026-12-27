@@ -1,9 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod helpers;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod native;
+mod quota;
 mod target;
+#[cfg(any(windows, test))]
+mod voice_manage;
+#[cfg(any(windows, test))]
+mod voice_metrics;
 #[cfg(windows)]
 mod win;
 use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
@@ -191,6 +196,46 @@ fn clipboard_write(clipboard: State<'_, Clipboard>, text: String) -> Reply {
     clipboard.access(|handle| handle.set_text(text))
 }
 
+#[cfg(any(windows, test))]
+fn outtray_url(raw: &str) -> Option<tauri::Url> {
+    if !(raw.starts_with("http://127.0.0.1:8766/") || raw.starts_with("http://127.0.0.1:28766/"))
+        || raw.contains('\\')
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let mut url = tauri::Url::parse(raw).ok()?;
+    if url.scheme() != "http" || !matches!(url.authority(), "127.0.0.1:8766" | "127.0.0.1:28766") {
+        return None;
+    }
+    url.set_port(Some(28766)).ok()?;
+    Some(url)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn open_outtray(url: String) -> Reply {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let target = outtray_url(&url).ok_or("无效的 Outtray 链接")?;
+    let wide: Vec<u16> = target.as_str().encode_utf16().chain([0]).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            windows_sys::w!("open"),
+            wide.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err("无法打开默认浏览器".into());
+    }
+    Ok(())
+}
+
 fn trusted(url: &tauri::Url) -> bool {
     if cfg!(windows) {
         url.scheme() == "http" && url.authority() == "tauri.localhost"
@@ -199,10 +244,10 @@ fn trusted(url: &tauri::Url) -> bool {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[tauri::command]
-fn native_available() -> bool {
-    false
+fn native_available() -> Option<&'static str> {
+    None
 }
 
 fn main() {
@@ -219,7 +264,7 @@ fn main() {
                 .on_navigation(trusted)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             app.manage(native::Host::new(&_window));
             Ok(())
         })
@@ -228,15 +273,25 @@ fn main() {
         .manage(Clipboard::default())
         .invoke_handler(tauri::generate_handler![
             helpers::helper_send,
-            #[cfg(not(target_os = "linux"))]
+            quota::codex_quota,
+            quota::chat_outcomes,
+            #[cfg(windows)]
+            helpers::reverse_tunnel,
+            #[cfg(windows)]
+            open_outtray,
+            #[cfg(windows)]
+            win::voice_resources,
+            #[cfg(windows)]
+            voice_manage::voice_manage,
+            #[cfg(not(any(windows, target_os = "linux")))]
             native_available,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             native::native_available,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             native::native_open,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             native::native_close,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             native::native_layout,
             open_pty,
             input_pty,
@@ -248,7 +303,7 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 window.state::<native::Host>().shutdown();
                 window.state::<helpers::Helpers>().shutdown();
                 let sessions = window.state::<Sessions>();
@@ -263,6 +318,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outtray_links_stay_on_the_windows_loopback_tunnel() {
+        for port in [8766, 28766] {
+            let url = format!("http://127.0.0.1:{port}/diff/x?line=24&file=a%20b#row");
+            let target = outtray_url(&url).unwrap();
+            assert_eq!(
+                target.as_str(),
+                "http://127.0.0.1:28766/diff/x?line=24&file=a%20b#row"
+            );
+            assert!(!trusted(&target));
+        }
+        for invalid in [
+            "http://127.0.0.1:8766@host.example/",
+            "http://user@127.0.0.1:8766/",
+            "http://127.0.0.1.example:8766/",
+            "http://127.0.0.1:8766/\\example.org/",
+            "http://127.0.0.1:8766/\0abc",
+            "http://127.0.0.1:8766/\nabc",
+            "http://127.0.0.1:8767/",
+            "https://127.0.0.1:8766/",
+            "file:///etc/hosts",
+        ] {
+            assert!(outtray_url(invalid).is_none(), "{invalid}");
+        }
+    }
 
     #[test]
     fn only_the_embedded_app_can_navigate() {

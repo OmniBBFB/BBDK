@@ -3,6 +3,8 @@
 /app/xterm.js
 /app/xterm.css
 /app/addon-fit.js
+/app/markdown-it.js
+/licenses/markdown-it.txt
 /licenses/WebView2.txt
 /licenses/addon-fit.txt
 /licenses/xterm.txt

@@ -20,16 +20,16 @@ const desktop = (() => {
     return api.core.invoke('helper_send', {message});
   }
   async function nativeAvailable() {
-    if (!linux || !(await subscription)) return false;
-    return api.core.invoke('native_available').catch(() => false);
+    if (!(windows || linux) || !(await subscription)) return null;
+    return api.core.invoke('native_available').catch(() => null);
   }
-  function kitty({id,kind,host,cwd},onError) {
-    // A pane may be removed before its hidden child finishes embedding.
+  function nativeTerminal({id,kind,host,cwd,renderer},onError) {
+    // A pane may be removed while its terminal is starting.
     let closed=false, started=false;
     const close=()=>api.core.invoke('native_close',{id}).catch(onError);
     return {
       async open() {
-        await api.core.invoke('native_open',{id,target:{kind,host,cwd}});
+        await api.core.invoke('native_open',{id,renderer,target:{kind,host,cwd}});
         started=true;
         if(closed)await close();
       },
@@ -44,8 +44,10 @@ const desktop = (() => {
     const size = () => ({cols:term.cols, rows:term.rows});
     if (windows && Object.hasOwn(wsl,kind)) {
       const request = (op, fields = {}) => send({op, id:session.id, ...fields});
+      const target = {kind:wsl[kind],host,cwd};
+      if(kind==='managed' && session.resumeThread)target.resumeThread=session.resumeThread;
       return {
-        open: () => request('open',{kind:wsl[kind],host,cwd,...size()}),
+        open: () => request('open',{...target,...size()}),
         write: data => request('input',{data}).catch(onError),
         resize: () => request('resize',size()).catch(onError),
         close: () => request('close').catch(onError)
@@ -83,8 +85,16 @@ const desktop = (() => {
     };
   }
   return {
-    windows, mac, linux, listen, send, terminal, nativeAvailable, kitty,
+    windows, mac, linux, listen, send, terminal, nativeAvailable, nativeTerminal,
+    voiceResources: thread => api.core.invoke('voice_resources',{thread}),
+    manageVoice: request => api.core.invoke('voice_manage',request),
+    chatOutcomes: async sessions => api ? api.core.invoke('chat_outcomes',{sessions}) : null,
+    codexQuota: () => api ? api.core.invoke('codex_quota') : null,
+    reverseTunnel: action => api.core.invoke('reverse_tunnel',{action}),
     nativeLayout: layout => api.core.invoke('native_layout',{layout}),
+    isOuttray: url => windows && /^http:\/\/127\.0\.0\.1:(?:8766|28766)\//.test(url)
+      && !/[\x00-\x1f\x7f-\x9f\\]/.test(url),
+    openOuttray: url => api.core.invoke('open_outtray',{url}),
     writeText: text => api.core.invoke('clipboard_write',{text}),
     readText: () => api.core.invoke('clipboard_read')
   };

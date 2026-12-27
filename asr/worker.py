@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 from time import perf_counter
+from typing import NamedTuple
 
 if __package__:
     from .postprocess import TextPostprocessor, punctuate_chinese
@@ -93,31 +94,58 @@ def read_settings(path=None, *, raw=False, chat=False):
     return DictationSettings(options, raw=raw, chat=chat)
 
 
+class LoadedModel(NamedTuple):
+    model: object
+    name: str
+    fallback: str | None = None
+
+
 def load_model():
+    return load_model_with_fallback().model
+
+
+def load_model_with_fallback():
     from faster_whisper import WhisperModel
 
+    source = os.environ.get("BBDK_ASR_MODEL", "small")
+    path = Path(source)
+    if source not in ("small", "large-v3-turbo") and not (
+            path.is_absolute() and path.name == "large-v3-turbo" and path.is_dir()):
+        raise ValueError("BBDK_ASR_MODEL must be small, large-v3-turbo or an absolute "
+                         "path to a local large-v3-turbo directory")
     device = os.environ.get("BBDK_ASR_DEVICE", "cpu").lower()
     if device not in ("cpu", "auto"):
         raise ValueError("BBDK_ASR_DEVICE must be cpu or auto")
+    fallback = None
     if device == "auto":
         try:
             import ctranslate2
             import numpy as np
 
             if ctranslate2.get_cuda_device_count():
-                model = WhisperModel("small", device="cuda", compute_type="float16",
+                model = WhisperModel(source, device="cuda", compute_type="float16",
                                      local_files_only=True)
                 # CUDA libraries can load lazily. Decode one second of silence before ready.
                 segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32),
                                                vad_filter=False, temperature=0.0)
                 list(segments)
-                print("ASR 使用 CUDA FP16。", file=sys.stderr)
-                return model
+                print(f"ASR 使用 CUDA FP16。模型为 Whisper {path.name}。", file=sys.stderr)
+                return LoadedModel(model, path.name)
+            fallback = "no_device"
             print("ASR 未检测到 CUDA 设备，使用 CPU INT8。", file=sys.stderr)
         except Exception as error:
+            detail = str(error).lower()
+            if isinstance(error, MemoryError) or "out of memory" in detail:
+                fallback = "out_of_memory"
+            elif isinstance(error, (ImportError, OSError)) or any(
+                    word in detail for word in (".dll", "not found", "cannot be loaded")):
+                fallback = "runtime"
+            else:
+                fallback = "cuda_init"
             print(f"ASR 显卡初始化失败，改用 CPU INT8。请检查 CUDA 运行库：{error}",
                   file=sys.stderr)
-    return WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
+    model = WhisperModel(source, device="cpu", compute_type="int8", local_files_only=True)
+    return LoadedModel(model, path.name, fallback)
 
 
 def transcribe(model, path, settings):
@@ -144,7 +172,7 @@ def main(*, raw=False, chat=False):
     try:
         model = load_model()
     except Exception as error:
-        reply("error", f"Cannot load local Whisper small: {error}")
+        reply("error", f"Cannot load local Whisper model: {error}")
         return 1
 
     if settings.timings:

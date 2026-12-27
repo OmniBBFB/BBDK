@@ -1,4 +1,4 @@
-"""Restore the pinned xterm.js runtime, plugins and notices."""
+"""Restore pinned frontend dependencies and notices."""
 
 import argparse
 import hashlib
@@ -10,6 +10,14 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
 PACKAGES = [
+    (
+        "https://registry.npmjs.org/markdown-it/-/markdown-it-15.2.1.tgz",
+        "0ee1e78ae8fd942ead73da8c17f47f56adc7380ded879debe22c6723a2468598",
+        {
+            "package/dist/browser/markdown-it.umd.min.js": "app/markdown-it.js",
+            "package/LICENSE": "licenses/markdown-it.txt",
+        },
+    ),
     (
         "https://registry.npmjs.org/@xterm/addon-unicode11/-/addon-unicode11-0.9.0.tgz",
         "b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e",

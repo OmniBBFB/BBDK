@@ -1,6 +1,6 @@
 # BBDK 仓库 · Workspace 桌面客户端与语音服务
 
-在 macOS、Windows 或 Linux 上打开 [Workspace](workspace/README.md)，可以用「直连聊天」配对 agent-done，无需 WSL 或 SSH 即可新建和继续 Codex 会话。也可以把聊天与终端放在同一个窗口内分屏显示。在 Windows 上连接 BBDK 后，左下角显示口述草稿。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
+在 macOS、Windows 或 Linux 上打开 [Workspace](workspace/README.md)，点「新建」→「Codex 会话」→「GUI 聊天」配对 agent-done，无需 WSL 或 SSH 即可新建和继续 Codex 会话。也可以把聊天与终端放在同一个窗口内分屏显示。在 Windows 上连接 BBDK 后，左下角显示口述草稿。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
 
 ## 产品方向与代码位置
 
@@ -8,7 +8,7 @@
 
 | 组件 | 当前代码与用法 |
 | --- | --- |
-| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Tauri 2 桌面宿主、默认的 xterm.js 终端、[Linux 内嵌 Kitty](workspace/README.md#在分屏里使用-kitty)、直连客户端，以及 Windows 上的 WSL 与语音支持。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
+| Workspace 桌面客户端 | 本仓库的 [workspace/](workspace/README.md) 包含 Tauri 2 桌面宿主、默认的 xterm.js 终端、[Windows 内嵌 WezTerm](workspace/README.md#在-windows-分屏里使用-wezterm)、[Linux 内嵌 Kitty](workspace/README.md#在分屏里使用-kitty)、直连客户端，以及 Windows 上的 WSL 与语音支持。从这里开始[构建桌面程序](workspace/README.md#构建与启动)。 |
 | BBDK 语音服务 | 仓库根目录的 [src/](src/)、[asr/](asr/)、[tts/](tts/)、[chat/](chat/) 和 [Codex 插件](plugins/bbdk/) 提供听写、处理、投递与播报。可[单独运行语音聊天](#在当前-codex-会话做语音聊天)。 |
 | agent-done、远程服务和 iPhone 客户端 | 现有代码仍在 [agent-done](https://github.com/OmniBBFB/agent-done)。Workspace [配对工作站](workspace/README.md#配对工作站)后，使用中转服务收发加密消息。终端入口继续使用 SSH。 |
 
@@ -27,11 +27,15 @@ cargo build --release
 .\target\release\bbdk.exe transcribe ".\录音.wav"
 ```
 
-可以在命令末尾追加多个文件，标准输出按顺序每段一行，静音返回空行，错误写入标准错误并以非零状态退出。推理仅使用本机已缓存的多语言 small 权重。Rust 客户端通过标准输入输出调用本机 Python 子进程，同一进程内复用模型。当前基线使用 CPU INT8、自动语言识别和语音活动检测。工作机开发时可将 `BBDK_PYTHON` 设为对应环境的 Python 可执行文件，再运行 `cargo run -- transcribe 录音.wav`。
+可以在命令末尾追加多个文件，标准输出按顺序每段一行，静音返回空行，错误写入标准错误并以非零状态退出。推理仅使用本机权重，默认模型为 Whisper small。Rust 客户端通过标准输入输出调用本机 Python 子进程，同一进程内复用模型。当前基线使用 CPU INT8、自动语言识别和语音活动检测。工作机开发时可将 `BBDK_PYTHON` 设为对应环境的 Python 可执行文件，再运行 `cargo run -- transcribe 录音.wav`。
+
+### 选择 Whisper 模型
+
+`BBDK_ASR_MODEL` 选择识别模型，`BBDK_ASR_DEVICE` 选择计算设备。未设置模型时，聊天、听写、文件转写和 Whatever Talk 使用 `small`。若已缓存 Turbo，在启动 `bbdk chat` 前设置 `$env:BBDK_ASR_MODEL = "large-v3-turbo"`。也可填入名为 `large-v3-turbo` 的本机 faster-whisper 模型目录的绝对路径。修改后重启语音采集进程，在 Workspace 的「语音服务」里核对模型名和设备。
 
 ### 用 NVIDIA 显卡加速转写
 
-从源码启动时，默认使用 CPU INT8。`BBDK_ASR_DEVICE=auto` 让聊天、听写、文件转写和 Whatever Talk 在启动时优先尝试 CUDA FP16。程序用一秒合成静音预热 Whisper small，确认能完成解码后再显示就绪。没有 CUDA 设备或初始化失败时，终端显示原因并改用 CPU。模型、语言检测、语音活动检测和正式录音的解码参数保持不变。
+从源码启动时，默认使用 CPU INT8。`BBDK_ASR_DEVICE=auto` 让聊天、听写、文件转写和 Whatever Talk 在启动时优先尝试 CUDA FP16。程序用一秒合成静音预热所选模型，确认能完成解码后再显示就绪。没有 CUDA 设备或初始化失败时，终端显示原因并改用 CPU。模型、语言检测、语音活动检测和正式录音的解码参数保持不变。
 
 先按上节安装并缓存模型。以下命令使用 CTranslate2 4.9.2 和独立的 cuBLAS 目录，环境变量只在当前 PowerShell 会话中生效。
 
@@ -46,15 +50,17 @@ $env:BBDK_ASR_DEVICE = "auto"
 
 看到“ASR 使用 CUDA FP16”表示预热成功。显卡版会在进程运行期间占用显存。`tts off` 只关闭播报模型。要让识别也释放显存，退出当前听写或聊天进程，设置 `$env:BBDK_ASR_DEVICE = "cpu"` 后重新启动。运行中发生的转写错误会直接报告，程序不会自动重发。
 
-## Workspace 语音预览
+## Workspace 语音输入
 
-启动 `bbdk chat` 前设置 `$env:BBDK_CHAT_PREVIEW = "1"`，Workspace 会在左侧会话栏底部显示当前绑定会话的录音状态和转写。更改设置后需要重启聊天进程。未启用预览时，聊天仍按原流程在松键后转写。
+在 Windows 上[连接 Workspace 与 BBDK](workspace/README.md#连接语音服务windows) 后，语音默认跟随当前窗格。连接语音不会打开或切换会话。用鼠标选择窗格，或按 Alt + H/J/K/L 切到左、下、上、右侧窗格。Alt + N 跳到下一条待处理会话。底栏显示下一段语音的目标。点击「固定」可以让语音留在这个会话，点击「取消固定」恢复跟随。
 
-**分屏切换只移动键盘焦点。** Alt + H/J/K/L 分别切到左、下、上、右侧窗格，Alt + N 跳到下一条待处理会话。Alt + X 始终发往底栏标出的固定会话。点击底栏的 BBDK 可返回该会话。
+**按下 Alt + X 时确定本段目标。** 说话时可以切窗查资料，下一段才跟随新窗格。同一工作机上已识别的 WSL 托管 Codex 和可写的直连聊天支持语音输入。遇到普通终端、目标失效或切换时间无法区分，左下角会显示「未发送」。在下一段录音前，将光标放在 Windows Workspace 内置终端（xterm.js）的 Codex 输入框，按 **Ctrl + Alt + V** 粘贴定稿。确认后按 Enter 发送。也可以选中转写复制。
 
 按住 **Alt + X** 说话。录音期间，Whisper 使用滚动窗口生成草稿，早期文字可能随上下文修正。向上滚动可以停在前文，点击「回到最新」继续跟随。录音时按 **C** 取消，草稿随即清空。松开热键后，同一个模型重新识别整段录音，只有非空定稿会交给会话。看到「发送未确认」时先核对会话，程序不会自动重发。
 
-预览通过 Windows 本地共享内存传递，按会话 UUID 区分。侧栏保留本段，下一次录音或退出聊天进程时清空。Workspace 不保存转写历史。底栏的「输入已连接」只表示 WSL 接收通道可用。
+点击 Windows Workspace 底栏的识别设备，打开[语音服务监控](workspace/README.md#查看语音服务监控)。可以核对模型实际使用的 GPU 或 CPU、显卡回退原因、最近 20 次录音的分段耗时和当前进程负载。
+
+预览通过 Windows 本地共享内存传递。定稿单独交给 Workspace，切窗和预览刷新都不会触发发送。侧栏保留本段，下一次录音或退出聊天进程时清空。Workspace 不保存转写历史。单独运行 `bbdk chat` 仍按指定的会话 UUID 发送，设置 `$env:BBDK_CHAT_PREVIEW = "1"` 可单独启用预览。
 
 ## Windows 热键听写
 
@@ -64,7 +70,7 @@ $env:BBDK_ASR_DEVICE = "auto"
 & "$env:LOCALAPPDATA\bbdk\bbdk.cmd" dictate
 ```
 
-看到“听写就绪”后，按住 **Alt + X**，看到“录音中”后对 Windows 默认输入设备说话。松开任一键结束本段录音，本机 Whisper small 识别整段语音，并在启动命令的终端显示一行文字。看到下一次“听写就绪”即可继续。识别期间的按键会被忽略，每段录音处理后删除。回到该终端按 **Ctrl+C** 退出。
+看到“听写就绪”后，按住 **Alt + X**，看到“录音中”后对 Windows 默认输入设备说话。松开任一键结束本段录音，本机 Whisper 识别整段语音，并在启动命令的终端显示一行文字。看到下一次“听写就绪”即可继续。识别期间的按键会被忽略，每段录音处理后删除。回到该终端按 **Ctrl+C** 退出。
 
 **取消本段**。使用 `chat` 或 `dictate` 时，看到“录音中”后，保持 **Alt + X** 按住，轻按一下 **C**。看到“已取消”就可以松开全部按键。程序会丢弃音频、清空预览草稿，不生成定稿、不发送，也不写入剪贴板。下一段照常按住 Alt + X 开始。若先松开 Alt 或 X，程序就会开始整段识别，此时按 C 无法撤回消息。
 
@@ -88,7 +94,7 @@ cmd /d /c ".\target\release\bbdk.exe whatever-talk --config asr/dev-terms.exampl
 
 ### 在当前 Codex 会话做语音聊天
 
-Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机 Whisper small 识别整段录音，BBDK 将非空定稿发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。Agent 可以另写一句话交给 CosyVoice 3，在本轮结束时播放。没有提交短句就保持安静。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
+Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机使用所选的 Whisper 模型识别整段录音，BBDK 将非空定稿发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。Agent 可以另写一句话交给 CosyVoice 3，在本轮结束时播放。没有提交短句就保持安静。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
 
 在已部署的 Windows 上重新启动聊天：
 
@@ -129,21 +135,29 @@ codex plugin list --marketplace bbdk-local --json
 
 ### 启动工作机服务
 
-直发和播报分别运行，使用同一个会话 UUID。在工作机的仓库根目录运行以下 Bash 命令。将 `THREAD_ID` 换成目标 Codex 会话 UUID，将 `WINDOWS_USER` 换成 Windows 用户目录名，并按实际设置调整 WSL 登录名和 SSH 控制套接字。切换绑定时同步更新 Windows 启动参数。Windows 使用默认 WSL 发行版及同一 WSL 用户。
+输入和播报分别运行。Workspace 跟随模式下，将 `CHANNEL_ID` 换成语音配置里的通道 UUID。只有需要播报时才启动第二个服务，将 `THREAD_ID` 换成要播报的 Codex 会话 UUID。使用独立的固定投递模式时，输入通道填写指定的 Codex 会话 UUID。
+
+在工作机的仓库根目录运行以下 Bash 命令。将 `WINDOWS_USER` 换成 Windows 用户目录名，按实际设置调整 WSL 登录名和 SSH 控制套接字。Windows 使用默认 WSL 发行版及同一 WSL 用户。
 
 ```sh
-thread=THREAD_ID
+channel=CHANNEL_ID
 wsl_user="$USER"
 repo="$PWD"
 ssh_args=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -S "$HOME/.ssh/wsl-dev-2222.sock" -p 2222 "$wsl_user@127.0.0.1")
 systemd-run --user --unit=bbdk-chat-input --collect -p Restart=on-failure -p RestartSec=3 \
-  "$repo/.venv/bin/python" -u "$repo/chat/input.py" serve "$thread" -- /usr/bin/ssh "${ssh_args[@]}"
+  --setenv=BBDK_CHAT_WORKSPACE=1 \
+  "$repo/.venv/bin/python" -u "$repo/chat/input.py" serve "$channel" -- /usr/bin/ssh "${ssh_args[@]}"
+
+# 可选，仅播报指定会话的回复
+thread=THREAD_ID
 systemd-run --user --unit=bbdk-chat --collect \
   /usr/bin/python3 -u "$repo/chat/watch.py" "$thread" -- /usr/bin/ssh "${ssh_args[@]}" \
   'cd "/mnt/c/Users/WINDOWS_USER/AppData/Local/bbdk" && /mnt/c/Windows/System32/cmd.exe /d /c bbdk.cmd speak --engine cosyvoice3 -'
 ```
 
-输入服务在 WSL 建立当前用户专用的会话套接字，经现有 SSH 通道接收转写，通过本机 Codex 控制套接字调用 `thread/queue/add` 排队。语音技能被禁用时只投递转写定稿，该轮不播报。输出服务从会话日志当前位置开始，按请求号与会话配对，每轮最多播放一次独立短句。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
+输入服务在 WSL 建立当前用户专用的会话套接字，经现有 SSH 通道接收定稿，通过本机 Codex 控制套接字调用 `thread/queue/add` 排队。`BBDK_CHAT_WORKSPACE=1` 允许接收来自已连接 Workspace 的托管会话请求。入队前会核对 agent-done 的活动窗格、进程和会话 ID。省略该设置时，工作机只接受原有固定会话的文本请求。升级已有临时服务时，需用上面的新参数重新创建输入服务。
+
+**播报单独配置。** 每个 `watch.py` 进程只播放指定会话的语音回复。输入跟随不会改变播报范围。输出服务从会话日志当前位置开始，按请求号与会话配对，每轮最多播放一次独立短句。语音技能被禁用时只投递转写定稿。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
 
 ### 可选的文本后处理
 

@@ -214,7 +214,7 @@ def main():
 
     settings = read_settings(sys.argv[1] if len(sys.argv) > 1 else None)
     with Hotkey() as hotkey:
-        notice("正在加载本机 Whisper small…")
+        notice("正在加载本机 Whisper 模型…")
         model = load_model()
         device = sd.query_devices(kind="input")
         rate = int(device["default_samplerate"])

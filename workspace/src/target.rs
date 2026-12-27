@@ -34,7 +34,7 @@ pub fn session_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn valid_target(value: &str) -> bool {
+pub(crate) fn valid_target(value: &str) -> bool {
     let mut parts = value.split('@');
     let valid_part = |part: &str| {
         !part.is_empty()
@@ -126,13 +126,15 @@ pub fn command(target: &Target) -> Result<CommandBuilder, String> {
     let mut cmd = match target {
         Target::Local => local(),
         Target::Ssh(remote) => remote.connect(None)?,
-        Target::Codex(remote) => remote.connect(Some(r#"exec "$SHELL" -lc 'exec codex'"#))?,
+        Target::Codex(remote) => remote.connect(Some(
+            r#"exec "$SHELL" -lc 'exec codex "$@"' codex -c 'tui.terminal_title=["status","thread-title"]'"#,
+        ))?,
         Target::ScreenShell { remote, session } | Target::ScreenCodex { remote, session } => {
             if !session_id(session) {
                 return Err("无效的 Screen 会话标识".into());
             }
             let run = if matches!(target, Target::ScreenCodex { .. }) {
-                "codex"
+                r#"codex -c 'tui.terminal_title=["status","thread-title"]'"#
             } else {
                 r#""$SHELL" -l"#
             };
@@ -191,7 +193,7 @@ mod tests {
         let last = args.last().unwrap();
         assert_eq!(
             last,
-            r#"cd -- "$HOME"/'a b'\''$(pwd)' && exec "$SHELL" -lc 'exec codex'"#
+            r#"cd -- "$HOME"/'a b'\''$(pwd)' && exec "$SHELL" -lc 'exec codex "$@"' codex -c 'tui.terminal_title=["status","thread-title"]'"#
         );
         assert!(argv(json!({"kind":"ssh","host":"work","cwd":"abc\ndef"})).is_err());
         for kind in ["screen-shell", "screen-codex"] {
@@ -200,6 +202,12 @@ mod tests {
                 .last()
                 .unwrap()
                 .contains("LC_ALL=C.UTF-8 screen -U -d -R -S ws-0a0123456789 "));
+            assert_eq!(
+                args.last()
+                    .unwrap()
+                    .contains(r#"tui.terminal_title=["status","thread-title"]"#),
+                kind == "screen-codex"
+            );
             assert!(argv(json!({"kind":kind,"host":"work","session":"a;exit"})).is_err());
         }
     }

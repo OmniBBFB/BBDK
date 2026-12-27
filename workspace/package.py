@@ -78,7 +78,7 @@ def stage_app(payload, env, metadata, target, target_args):
     shutil.copy2(binary / "release" / ("workspace" + suffix), payload / ("Workspace" + suffix))
     licenses = payload / "licenses"
     licenses.mkdir()
-    for name in ("xterm", "addon-fit", "addon-unicode11"):
+    for name in ("xterm", "addon-fit", "addon-unicode11", "markdown-it"):
         shutil.copy2(ROOT / "licenses" / (name + ".txt"), licenses)
     shutil.copy2(ROOT / "remote" / "LICENSE.agent-done", licenses)
     (licenses / "Go.txt").write_text(go_notices(env), encoding="utf-8")
@@ -86,7 +86,7 @@ def stage_app(payload, env, metadata, target, target_args):
     if windows:
         shutil.copy2(ROOT / "licenses/WebView2Loader.txt", licenses)
         (payload / "app").mkdir()
-        for name in ["bridge.py", "voice.py"]:
+        for name in ["bridge.py", "voice.py", "reverse.py"]:
             shutil.copy2(ROOT / "app" / name, payload / "app")
         if target.endswith("-gnu"):
             # The GNU build imports the DLL supplied by the locked webview2-com-sys crate.

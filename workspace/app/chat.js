@@ -5,7 +5,7 @@ function chatController(){
   const matches=(session,info)=>session.workstation===info.workstation&&session.stationKey===info.station_key;
   const labels={idle:'空闲',waiting:'待处理',running:'执行中',closed:'已结束'};
   const errors={
-    unpaired:'请从「直连聊天」配对工作站。',invalid_pairing:'配对码无效或不属于本机，请重新核对。',
+    unpaired:'请在「连接设置」中配对工作站。',invalid_pairing:'配对码无效或不属于本机，请重新核对。',
     offline:'工作站离线，请检查 agent-done 服务。',forbidden:'工作站未授权此操作，请检查设备权限。',
     unavailable:'工作站暂时无法处理请求。',connection:'连接失败，请检查网络或刷新重试。',
     timeout:'连接超时，请刷新重试。',not_found:'该会话已结束。',busy:'会话忙，请稍后再试。',
@@ -18,10 +18,10 @@ function chatController(){
   };
   const explain=code=>Object.hasOwn(errors,code)?errors[code]:'直连失败，请刷新重试。';
 
-  function call(method,params={}){
+  function call(method,params={},timeout=25000){
     const id=requestId();
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{requests.delete(id);reject('timeout')},25000);
+      const timer=setTimeout(()=>{requests.delete(id);reject('timeout')},timeout);
       requests.set(id,msg=>{
         clearTimeout(timer);
         if(msg.error)reject(msg.error);
@@ -52,8 +52,8 @@ function chatController(){
     return records;
   }
   // Keep uncertain intents in memory. A second click asks for the result, never resubmits.
-  async function write(intent,method,params){
-    const sending=method==='messages.send';
+  async function write(intent,method,params,lookup=true){
+    const sending=method==='messages.send'||method==='messages.steer';
     const status=sending?'messages.status':'sessions.create.status';
     let reply;
     if(!intent.query){
@@ -68,6 +68,7 @@ function chatController(){
       }
     }
     if(!reply || reply.status==='unknown'){
+      if(!lookup)throw 'unknown';
       try{reply=await call(status,intent.query)}
       catch{throw 'unknown'}
     }
@@ -83,12 +84,14 @@ function chatController(){
 
   const target=$('#chatSession'), submitButton=$('#submit'), warning=$('#chatWarning');
   const publicKey=$('#publicKey'), pairCode=$('#pairCode');
+  const readOnlyHint='此会话只读，请回原窗口输入。';
   const creation={};
   let revision=0, device, pairing=false, generation=0;
   function describe(){
     const opening=!!target.value;
     submitButton.textContent=opening?'打开聊天':creation.query?'查询新建结果':'新建聊天';
-    $('#hint').textContent=opening?'连接工作站现有会话，关闭面板后会话仍然保留。':'新会话将在工作站用户主目录启动，无需 WSL 或 SSH。';
+    $('#hint').textContent=target.selectedOptions[0]?.dataset.readOnly ? readOnlyHint :
+      opening?'连接工作站现有会话，关闭面板后会话仍然保留。':'新会话将在工作站用户主目录启动，无需 WSL 或 SSH。';
   }
   target.onchange=describe;
   $('#copyKey').onclick=async()=>{
@@ -134,8 +137,11 @@ function chatController(){
       for(const item of records.values()){
         const status=labels[item.state]||'未知';
         const mode=item.can_send_message?'':' · 只读';
-        const title=item.title || item.session_id;
-        target.add(new Option(status+mode+' · '+title+' · '+(item.cwd||item.session_id),item.session_id));
+        const title=cleanTitle(item.title);
+        const option=new Option(status+mode+' · '+(title||item.session_id)+' · '+(item.cwd||item.session_id),item.session_id);
+        option.dataset.title=title;
+        if(!item.can_send_message)option.dataset.readOnly='true';
+        target.add(option);
       }
       if(!target.length){
         warning.textContent='暂无可用会话。请为本机授予新建会话的权限。';
@@ -155,7 +161,7 @@ function chatController(){
   async function submit(){
     if(submitButton.disabled)return;
     const lock=busy=>{
-      for(const field of ['#kind','#cancel','#rePair','#reloadChat','#chatSession','#submit','#pairCode','#name']){
+      for(const field of ['#modes','#back','#kind','#cancel','#rePair','#reloadChat','#chatSession','#submit','#pairCode','#name']){
         $(field).disabled=busy;
       }
     };
@@ -168,7 +174,9 @@ function chatController(){
     if(!$('#pairing').hidden){
       submitButton.textContent='配对中…';
       pairing=true;
+      for(const v of views.values())v.chat?.pauseQueue();
       generation++;
+      renderVoice();
       try{
         const info=await call('pair',{code:pairCode.value.trim()});
         if(info.workstation!==device.workstation||info.station_key!==device.station_key)delete creation.query;
@@ -192,7 +200,7 @@ function chatController(){
       const prior=sessions.find(s=>s.kind==='chat'&&matches(s,device)&&s.thread===thread);
       dialog.close();
       if(prior){select(prior.id);sync(true)}
-      else addSession({kind:'chat',workstation,stationKey,thread});
+      else addSession({kind:'chat',workstation,stationKey,thread},$('#name').value.trim(),target.selectedOptions[0]?.dataset.title);
     }catch(code){warning.textContent=explain(code)}
     finally{lock(false);describe()}
   }
@@ -200,53 +208,152 @@ function chatController(){
   function pane(v){
     const {container,session}=v;
     const history=add(container,'div','history');
+    const nearEnd=()=>history.scrollHeight-history.scrollTop-history.clientHeight<20;
+    let following=true, followedTop;
+    history.onscroll=()=>{
+      // A scroll from the last resize can arrive after the composer has grown.
+      if(history.clientHeight&&(!following||history.scrollTop!==followedTop))following=nearEnd();
+    };
+    function resize(){
+      if(!following)return;
+      history.scrollTop=history.scrollHeight;
+      followedTop=history.scrollTop;
+    }
     const more=add(history,'button','','加载更早的消息');
     more.hidden=true;
     const body=add(history,'div','messages');
     const composer=add(container,'div','composer');
+    const queue=add(composer,'div','chatQueue');
+    queue.setAttribute('aria-live','polite');
     const input=add(composer,'textarea');
     input.rows=2;
-    input.placeholder='给 Codex 发消息';
     input.setAttribute('aria-label','给 Codex 发消息');
     const row=add(composer,'div','row');
     const hint=add(row,'span');
-    const button=add(row,'button','primary','发送');
+    const button=add(row,'button','primary');
+    const arrow=icon('up');
     const intent={};
     const session_id=session.thread;
-    let writable=false, busy=false, status='正在连接', updated, cursor;
+    const pending=[];
+    let mode='', turn='', readOnly=false, busy=false, status='正在连接', updated, cursor;
+    let target, started, staleDraft=false;
     function controls(){
+      const writable=mode==='idle'||!!turn;
+      if(!writable||busy||intent.query)target=null;
+      else if(!target||target.generation!==generation||target.turn!==turn)
+        target={kind:'chat',pane:session.id,thread:session_id,generation,turn};
       hint.textContent=intent.query&&!busy?explain('unknown'):status;
-      button.textContent=busy?'请稍候':intent.query?'查询结果':'发送';
-      input.readOnly=busy||!!intent.query;
+      const label=busy?'请稍候':intent.query?'查询结果':turn?'追加':'发送';
+      if(button.title!==label){
+        button.title=label;
+        button.setAttribute('aria-label',label);
+        button.replaceChildren(busy||intent.query||turn?label:arrow);
+      }
+      input.readOnly=readOnly||busy||!!intent.query;
+      input.placeholder=readOnly?'仅可查看聊天记录':turn?'给当前任务追加指令':'给 Codex 发消息';
       button.disabled=busy||!intent.query&&(!writable||!input.value.trim());
     }
+    function drawQueue(){
+      queue.replaceChildren();
+      for(const entry of pending){
+        const line=add(queue,'div','row');
+        add(line,'span','',entry.state);
+        add(line,'span','ellipsis',entry.text).title=entry.text;
+        if(entry.state==='发送中')continue;
+        if(entry.query){
+          add(line,'button','','查询结果').onclick=()=>{
+            if(!busy&&!pairing&&v.open)send(entry.text,{entry});
+          };
+          continue;
+        }
+        if(entry.state==='已暂停'){
+          add(line,'button','','继续排队').onclick=()=>{
+            if(!v.open||!mode||pairing)return;
+            entry.state='排队中';
+            drawQueue();
+            sync(true);
+          };
+        }
+        add(line,'button','','取消').onclick=()=>{
+          pending.splice(pending.indexOf(entry),1);
+          drawQueue();
+          sync(true);
+        };
+      }
+    }
+    function pauseQueue(){
+      for(const entry of pending)if(entry.state==='排队中')entry.state='已暂停';
+      if(pending.length)drawQueue();
+    }
+    function validLength(text){
+      if(new TextEncoder().encode(text).length<=16384)return true;
+      hint.textContent='消息超过 16 KiB，请分开发送。';
+      return false;
+    }
     controls();
-    input.oninput=controls;
+    function editDraft(){
+      if(staleDraft)v.error.hidden=true;
+      staleDraft=false;
+      controls();
+    }
+    input.oninput=editDraft;
     input.onkeydown=e=>{
-      if(e.key!=='Enter'||e.isComposing||e.shiftKey||e.repeat)return;
-      e.preventDefault();
-      if(!intent.query)button.click();
+      if(e.isComposing||e.shiftKey||e.repeat)return;
+      if(e.key==='Tab'&&mode==='running'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&
+         !input.readOnly&&input.value.trim()&&!pairing){
+        e.preventDefault();
+        if(!validLength(input.value))return;
+        pending.push({text:input.value,state:'排队中'});
+        input.value='';
+        drawQueue();
+        editDraft();
+      }else if(e.key==='Enter'&&!input.readOnly){
+        e.preventDefault();
+        button.click();
+      }
     };
-    button.onclick=async()=>{
-      if(button.disabled)return;
-      const text=input.value;
-      if(new TextEncoder().encode(text).length>16384){
-        hint.textContent='消息超过 16 KiB，请分开发送。';
-        return;
+    function voiceTarget(){
+      return v.open&&!pairing&&target?.generation===generation ? target : null;
+    }
+    async function send(text,{spoken=false,entry}={}){
+      if(!validLength(text))return 'draft';
+      if(!spoken&&!entry)staleDraft=false;
+      const expected=entry?'':turn;
+      const params={session_id,text};
+      if(expected)params.expected_turn_id=expected;
+      if(entry){
+        if(!entry.query)entry.revision=v.revision;
+        entry.state='发送中';
+        drawQueue();
       }
       busy=true;
       controls();
+      renderVoice();
       try{
-        await write(intent,'messages.send',{session_id,text});
-        input.value='';
-        writable=false;
+        // Voice, keyboard and each queued message own separate receipts.
+        await write(spoken?{}:entry||intent,expected?'messages.steer':'messages.send',params,!spoken);
+        if(entry){
+          pending.shift();
+          started={revision:entry.revision};
+          drawQueue();
+        }else if(!spoken)input.value='';
+        mode=turn='';
         status='已发送，等待工作站更新…';
         sync(true);
+        return 'sent';
       }catch(code){
+        if(entry){
+          entry.state=entry.query?'未确认':'已暂停';
+          drawQueue();
+        }
+        if(!spoken&&!entry)staleDraft=!!expected&&code==='busy';
         v.error.hidden=false;
-        v.error.textContent=explain(code);
-      }finally{busy=false;controls()}
-    };
+        v.error.textContent=expected&&code==='busy'?'当前轮已改变或正在等待处理，请核对后再发送。':
+          spoken&&code==='unknown'?'语音发送未确认，请先核对会话。':explain(code);
+        return code==='unknown'?'unconfirmed':'draft';
+      }finally{busy=false;controls();renderVoice()}
+    }
+    button.onclick=()=>{if(!button.disabled&&!pairing)send(input.value)};
     let messages=[], lastPage='', loading;
     async function load(older=false){
       if(loading)await loading;
@@ -274,17 +381,14 @@ function chatController(){
         }
       }
       const oldHeight=history.scrollHeight;
-      const bottom=oldHeight-history.scrollTop-history.clientHeight<20;
+      following=nearEnd();
       const fragment=document.createDocumentFragment();
-      for(const item of messages.slice().reverse()){
-        const p=add(fragment,'p',item.role==='user'?'user':'assistant',item.text);
-        if(item.truncated)add(p,'small','','此条消息已截断');
-      }
+      for(const item of messages.slice().reverse())addMessage(fragment,item);
       body.replaceChildren(fragment);
       more.hidden=!cursor;
       if(!cursor&&!body.children.length)add(body,'div','empty','开始和 Codex 聊天');
       if(older)history.scrollTop+=history.scrollHeight-oldHeight;
-      else if(bottom)history.scrollTop=history.scrollHeight;
+      else resize();
     }
     more.onclick=async()=>{
       more.disabled=true;
@@ -294,39 +398,109 @@ function chatController(){
     };
     function offline(code){
       if(code==='different_station'){
+        v.remoteTitle='';
+        v.label.title=session.workstation+' · '+session_id;
         body.replaceChildren();
         messages=[];
         lastPage='';
         cursor=null;
         more.hidden=true;
         delete intent.query;
-      }
-      writable=false;
+        staleDraft=false;
+        v.error.hidden=true;
+        pending.length=0;
+        drawQueue();
+      }else pauseQueue();
+      mode=turn='';
       v.open=false;
+      v.agentPhase=v.outcomeAt=undefined;
+      v.pending=false;
       v.phase='已断开';
       status=explain(code);
       controls();
     }
     async function update(item,force){
       if(!item)return offline('not_found');
+      const version=generation;
       const waiting=item.state==='waiting';
       if(waiting&&!v.pending)session.wait=true;
       v.pending=waiting;
-      writable=item.state==='idle'&&!!item.can_send_message;
+      readOnly=!item.can_send_message;
+      mode=readOnly?'':item.state;
+      turn=mode==='running'&&typeof item.steer_turn_id==='string'?item.steer_turn_id:'';
+      if(readOnly||item.state==='closed')pauseQueue();
+      if(mode!=='idle'||started?.revision!==item.updated_at_ms)started=null;
       v.phase=labels[item.state]||'未知';
-      v.label.title=[item.title,item.cwd,session_id].filter(Boolean).join(' · ');
-      status=writable?'Enter 发送 · Shift + Enter 换行':waiting?'请在工作站或手机处理待办':item.state==='running'?'Codex 正在执行…':'当前会话只读';
+      if(item.state!=='idle'||v.outcomeAt!==item.updated_at_ms||!v.outcomeAt){
+        v.agentPhase=item.state;
+        v.outcomeAt=undefined;
+      }
+      v.revision=item.updated_at_ms;
+      v.remoteTitle=cleanTitle(item.title);
+      v.label.title=[v.remoteTitle,item.cwd,session_id].filter(Boolean).join(' · ');
+      const activity=waiting?'请在工作站或手机处理待办':item.state==='running'?'Codex 正在执行…':'';
+      if(readOnly)status=activity?activity+' · '+readOnlyHint:readOnlyHint;
+      else if(mode==='running')status=(turn?'Enter 追加':'Codex 正在执行…')+' · Tab 排队 · Shift + Enter 换行';
+      else status=mode==='idle'?'Enter 发送 · Shift + Enter 换行':activity||'当前会话只读';
       controls();
       if(!v.el.hidden && (force||!v.open||updated!==item.updated_at_ms)){
         try{
           await load();
+          if(version!==generation)return;
           updated=item.updated_at_ms;
-          v.error.hidden=true;
+          if(!staleDraft)v.error.hidden=true;
         }catch(code){return offline(code)}
       }
       v.open=true;
+      // A refresh after acceptance can still show the idle snapshot before this start.
+      const next=pending[0];
+      if(next?.state==='排队中'&&mode==='idle'&&!started&&!busy&&!intent.query&&
+         !pairing&&views.get(session.id)===v)send(next.text,{entry:next});
     }
-    return {input,update,offline,sending:()=>busy};
+    async function sendVoice(text){
+      const destination=voiceTarget();
+      if(!destination)return 'draft';
+      try{
+        const info=await call('info',{},3000);
+        if(!info.paired||!matches(session,info)||views.get(session.id)!==v||
+           voiceTarget()!==destination)return 'draft';
+      }catch{return 'draft'}
+      return send(text,{spoken:true});
+    }
+    return {input,history,resize,update,offline,pauseQueue,sending:()=>busy,voiceTarget,sendVoice};
+  }
+  // sessions.list folds both success and failure into idle. An optional SSH
+  // lookup must match the same thread AND revision, and never block chat.
+  let lookingUp=false, lookupQueued=false, retryAfter=0;
+  async function checkOutcomes(){
+    if(lookingUp){lookupQueued=true;return}
+    if(Date.now()<retryAfter)return;
+    const idle=[...views.values()].filter(v=>v.chat&&v.open&&v.agentPhase==='idle'&&
+      Number.isSafeInteger(v.revision)&&v.revision>0&&v.outcomeAt!==v.revision);
+    if(!idle.length)return;
+    const revisions=Object.fromEntries(idle.map(v=>[v.session.thread,v.revision]));
+    const version=generation;
+    lookingUp=true;
+    try{
+      const results=await desktop.chatOutcomes(revisions).catch(()=>null);
+      if(version!==generation)return;
+      if(!results){retryAfter=Date.now()+60000;return}
+      let changed=false;
+      for(const v of idle){
+        const {id,thread}=v.session;
+        if(views.get(id)!==v||!v.open||v.agentPhase!=='idle'||v.revision!==revisions[thread])continue;
+        v.outcomeAt=v.revision;
+        const phase=results[thread];
+        if(phase==='done'||phase==='error'){
+          v.agentPhase=phase;
+          changed=true;
+        }
+      }
+      if(changed)refresh();
+    }finally{
+      lookingUp=false;
+      if(lookupQueued){lookupQueued=false;checkOutcomes()}
+    }
   }
   let syncing=false, queued=false;
   async function sync(force=false){
@@ -350,6 +524,7 @@ function chatController(){
     finally{
       syncing=false;
       refresh();
+      checkOutcomes();
       if(queued){queued=false;sync(true)}
     }
   }

@@ -1,23 +1,44 @@
-//! Linux Kitty panes. One thread owns the X11 connection, child processes and
-//! their transition from a hidden launch to an embedded terminal.
+//! One worker owns the native terminal processes and their window lifetimes.
+#[cfg(any(windows, test))]
+mod wezterm;
+#[cfg(windows)]
+mod win32;
+#[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+use std::{
+    env,
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+};
+#[cfg(target_os = "linux")]
+use x11::Display;
+#[cfg(target_os = "linux")]
+type Window = u32;
+#[cfg(target_os = "linux")]
+const RENDERER: &str = "kitty";
+#[cfg(windows)]
+use win32::Display;
+#[cfg(windows)]
+type Window = isize;
+#[cfg(windows)]
+const RENDERER: &str = "wezterm";
+
 use crate::{helpers::publish, target, Reply, Target};
+#[cfg(target_os = "linux")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
 use tauri::{async_runtime, AppHandle, Manager, State, WebviewWindow};
-use x11::Display;
 
 #[derive(Deserialize)]
 pub struct Layout {
@@ -36,6 +57,25 @@ struct Rect {
     height: f64,
 }
 
+impl Rect {
+    fn pixels(&self, viewport: &Layout, width: u32, height: u32) -> Option<(i32, i32, u32, u32)> {
+        let x = |n: f64| {
+            (n / viewport.width * f64::from(width))
+                .round()
+                .clamp(0., f64::from(width)) as i32
+        };
+        let y = |n: f64| {
+            (n / viewport.height * f64::from(height))
+                .round()
+                .clamp(0., f64::from(height)) as i32
+        };
+        let (left, top) = (x(self.x), y(self.y));
+        let (w, h) = (x(self.x + self.width) - left, y(self.y + self.height) - top);
+        (w > 0 && h > 0).then_some((left, top, w as u32, h as u32))
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn kitty_path() -> Option<PathBuf> {
     let home = env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -48,6 +88,7 @@ fn kitty_path() -> Option<PathBuf> {
         })
 }
 
+#[cfg(target_os = "linux")]
 pub fn prepare() {
     // Set GTK's preference before initialization, without changing the shell environment.
     if env::var_os("GDK_BACKEND").is_none()
@@ -74,15 +115,23 @@ impl Host {
     }
 
     fn connect(window: &WebviewWindow) -> Option<mpsc::Sender<Request>> {
-        let path = kitty_path()?;
-        let RawWindowHandle::Xlib(parent) = window.window_handle().ok()?.as_raw() else {
-            return None;
+        #[cfg(target_os = "linux")]
+        let (path, display) = {
+            let path = kitty_path()?;
+            let RawWindowHandle::Xlib(parent) = window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
+            (path, Display::new(parent.window.try_into().ok()?).ok()?)
         };
-        let display = Display::new(parent.window.try_into().ok()?).ok()?;
+        #[cfg(windows)]
+        let (path, display) = (
+            wezterm::path()?,
+            Display::new(window.hwnd().ok()?.0 as isize)?,
+        );
         let app = window.app_handle().clone();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
-            .name("workspace-kitty".into())
+            .name(format!("workspace-{RENDERER}"))
             .spawn(move || {
                 run(app, path, display, rx);
             })
@@ -93,7 +142,7 @@ impl Host {
     fn send(&self, request: Request) -> Reply {
         self.0
             .as_ref()
-            .ok_or("内嵌 Kitty 需要 X11 或 XWayland")?
+            .ok_or("当前环境不支持内嵌终端")?
             .send(request)
             .map_err(|_| "内嵌终端已退出".into())
     }
@@ -107,18 +156,26 @@ impl Host {
 }
 
 #[tauri::command]
-pub fn native_available(host: State<'_, Host>) -> bool {
-    host.0.is_some()
+pub fn native_available(host: State<'_, Host>) -> Option<&'static str> {
+    host.0.as_ref().map(|_| RENDERER)
 }
 
 #[tauri::command]
-pub async fn native_open(host: State<'_, Host>, id: String, target: Target) -> Reply {
+pub async fn native_open(
+    host: State<'_, Host>,
+    id: String,
+    renderer: String,
+    target: Target,
+) -> Reply {
+    if renderer != RENDERER {
+        return Err("当前平台不支持此终端".into());
+    }
     if !target::session_id(&id) {
         return Err("无效的终端标识".into());
     }
     let (tx, mut rx) = async_runtime::channel(1);
     host.send(Request::Open(id, target, tx))?;
-    rx.recv().await.ok_or("已取消启动 Kitty")?
+    rx.recv().await.ok_or("已取消启动本机终端")?
 }
 
 #[tauri::command]
@@ -141,7 +198,7 @@ enum Phase {
         ready: Ready,
     },
     Embedded {
-        window: u32,
+        window: Window,
         visible: bool,
     },
 }
@@ -149,6 +206,8 @@ enum Phase {
 struct Pane {
     child: Child,
     phase: Phase,
+    #[cfg(windows)]
+    codex_title: Option<String>,
 }
 
 impl Drop for Pane {
@@ -160,6 +219,7 @@ impl Drop for Pane {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn kitty_command(path: &Path, tag: &str, target: &Target) -> Result<Command, String> {
     let mut cmd = Command::new(path);
     cmd.args([
@@ -192,9 +252,12 @@ fn kitty_command(path: &Path, tag: &str, target: &Target) -> Result<Command, Str
 }
 
 fn launch(path: &Path, tag: &str, target: &Target) -> Result<Child, String> {
-    kitty_command(path, tag, target)?
-        .spawn()
-        .map_err(|err| format!("无法启动 Kitty：{err}"))
+    #[cfg(target_os = "linux")]
+    let mut cmd = kitty_command(path, tag, target)?;
+    #[cfg(windows)]
+    let mut cmd = wezterm::command(path, tag, target)?;
+    cmd.spawn()
+        .map_err(|err| format!("无法启动 {RENDERER}：{err}"))
 }
 
 type Panes = HashMap<String, Pane>;
@@ -221,6 +284,8 @@ fn run(app: AppHandle, path: PathBuf, mut display: Display, rx: mpsc::Receiver<R
                             id,
                             Pane {
                                 child,
+                                #[cfg(windows)]
+                                codex_title: matches!(target, Target::Codex(_)).then(String::new),
                                 phase: Phase::Starting {
                                     tag,
                                     deadline,
@@ -248,17 +313,19 @@ fn run(app: AppHandle, path: PathBuf, mut display: Display, rx: mpsc::Receiver<R
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if display.events(&panes, |msg| publish(&app, msg)).is_err() {
+        if display.events(&mut panes, |msg| publish(&app, msg)).is_err() {
             for id in panes.keys() {
                 publish(
                     &app,
-                    json!({"op":"nativeExit","id":id,"detail":"X11 连接已断开"}),
+                    json!({"op":"nativeExit","id":id,"detail":"本机终端窗口连接已断开"}),
                 );
             }
             return;
         }
         panes.retain(|id, pane| {
             let exited = !matches!(pane.child.try_wait(), Ok(None));
+            #[cfg(windows)]
+            let exited = exited || matches!(pane.phase, Phase::Embedded { window, .. } if !display.owns(window, pane.child.id()));
             let Phase::Starting {
                 tag,
                 ready,
@@ -271,9 +338,11 @@ fn run(app: AppHandle, path: PathBuf, mut display: Display, rx: mpsc::Receiver<R
                 return !exited;
             };
             if exited || Instant::now() >= *deadline {
-                let _ = ready.try_send(Err(
-                    "无法嵌入 Kitty，请检查版本是否支持隐藏启动和 X11".into()
-                ));
+                #[cfg(target_os="linux")]
+                let reason = "无法嵌入 Kitty，请检查版本是否支持隐藏启动和 X11";
+                #[cfg(windows)]
+                let reason = "无法嵌入 WezTerm，请检查本机安装和启动配置";
+                let _ = ready.try_send(Err(reason.into()));
                 return false;
             }
             if let Some(window) = display.attach(pane.child.id(), tag) {
@@ -290,7 +359,7 @@ fn run(app: AppHandle, path: PathBuf, mut display: Display, rx: mpsc::Receiver<R
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::ffi::OsString;

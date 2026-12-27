@@ -4,8 +4,9 @@
   "identifier": "dev.bbdk.workspace",
   "build": {
     "frontendDist": [
-      "app/index.html", "app/style.css", "app/desktop.js", "app/ui.js", "app/chat.js",
-      "app/xterm.js", "app/xterm.css", "app/addon-fit.js", "app/addon-unicode11.js"
+      "app/index.html", "app/style.css", "app/desktop.js", "app/voice-monitor.js", "app/ui.js", "app/chat.js",
+      "app/xterm.js", "app/xterm.css", "app/addon-fit.js", "app/addon-unicode11.js",
+      "app/markdown-it.js", "app/markdown.js"
     ]
   },
   "app": {

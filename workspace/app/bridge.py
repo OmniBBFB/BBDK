@@ -20,6 +20,7 @@ import time
 import tempfile
 import termios
 from pathlib import Path
+from uuid import UUID
 
 
 def emit(op, sid, **fields):
@@ -32,6 +33,10 @@ def control_path(host, sockets, pin):
 
 def command(msg, sockets, pin=None):
     kind = msg["kind"]
+    resume = msg.get("resumeThread")
+    if "resumeThread" in msg:
+        if kind != "native" or not isinstance(resume, str) or str(UUID(resume)) != resume:
+            raise ValueError("仅支持使用规范的 UUID 恢复托管会话")
     if kind == "local":
         return [pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash", "-l"]
     if kind not in ("codex", "shell", "native"):
@@ -49,7 +54,8 @@ def command(msg, sockets, pin=None):
     else:
         path = shlex.quote(cwd)
 
-    run = 'codex' if kind == "codex" else '"$SHELL" -l'
+    run = ("codex -c " + shlex.quote('tui.terminal_title=["status","thread-title"]')
+           if kind == "codex" else '"$SHELL" -l')
     # Screen in a Chinese locale doubles ambiguous glyphs like ─ and █.
     # Match xterm.js for Screen only, then restore the caller's locale.
     remote = (f"cd -- {path} && exec env LC_ALL=C.UTF-8 screen -U -d -R -S ws-{msg['id']} "
@@ -57,10 +63,8 @@ def command(msg, sockets, pin=None):
     if kind == "native":
         remote = (f'cd -- {path} && export PATH="$HOME/.local/bin:$PATH" '
                   f'WORKSPACE_VIEW=WS-{msg["id"]} && exec agent-done codex')
-    if pin and msg["id"] == pin["id"]:
-        if kind != "native" or host != pin["host"] or cwd != pin["cwd"]:
-            raise ValueError("语音会话与绑定目标不一致")
-        remote += " resume " + pin["thread"]
+        if resume:
+            remote += " resume " + resume
     forwarding = ["-R", "127.0.0.1:2223:127.0.0.1:22"] if pin and host == pin["host"] else []
     return ["ssh", "-tt", "-e", "none", "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
@@ -107,14 +111,17 @@ for session in data.get('sessions') or []:
         for item in env:
             if re.fullmatch(rb'WORKSPACE_VIEW=WS-[0-9a-f]{12}',item):
                 rows.append(dict(token=item.split(b'=')[1].decode(), id=session['id'],
-                                 phase=session['phase'], pending=bool(session.get('pending'))))
+                                 title=session.get('title'), phase=session['phase'],
+                                 pending=bool(session.get('pending'))))
 print(json.dumps(rows))
 """
 
 
 def serve(poll, sockets):
     pin = None if "--no-voice" in sys.argv else voice.load()
+    capture = voice.CaptureWatch(pin) if pin else None
     subscribed = False
+    router = None
     sessions = {}
     agents = {}
     queries = {}
@@ -122,6 +129,7 @@ def serve(poll, sockets):
 
     def poll_agents():
         if subscribed:
+            capture.tick()
             emit("voiceState", pin["id"], connected=voice.connected(pin))
         for host in set(agents.values()):
             if host in queries:
@@ -158,7 +166,7 @@ def serve(poll, sockets):
             else:
                 row = matches[0]
                 emit("agentState", sid, phase=row.get("phase"), pending=row.get("pending"),
-                     thread=row.get("id"))
+                     thread=row.get("id"), title=row.get("title"))
 
 
     def close(sid, detail=None):
@@ -171,7 +179,7 @@ def serve(poll, sockets):
             emit("exit", sid, detail=detail)
 
     def dispatch(line):
-        nonlocal subscribed
+        nonlocal subscribed, router
         sid = None
         try:
             msg = json.loads(line)
@@ -179,15 +187,26 @@ def serve(poll, sockets):
             if not re.fullmatch("[0-9a-f]{12}", sid):
                 return
             op = msg["op"]
+            if op == "voiceReply":
+                if router:
+                    router.reply(msg, agents)
+                return
             if op == "voiceInfo":
                 if not pin:
-                    emit("voiceError", sid, detail="尚未设置 BBDK 语音绑定，请检查 ~/.config/workspace/voice.json。")
+                    emit("voiceError", sid, detail="尚未设置 BBDK 语音服务，请检查 ~/.config/workspace/voice.json。")
                 elif not subscribed:
+                    info = dict(thread=pin["thread"], host=pin["host"], follow=pin["follow"])
+                    if pin["follow"]:
+                        try:
+                            router = voice.Router(pin, poll, emit)
+                        except (OSError, ValueError) as exc:
+                            emit("voiceError", sid, detail=f"无法开启语音跟随，请检查 WSL 语音服务。{exc}")
+                            return
+                    elif "name" in pin:
+                        info["name"] = pin["name"]
                     subscribed = True
-                    emit("voiceInfo", pin["id"], thread=pin["thread"], host=pin["host"],
-                         cwd=pin["cwd"], name=pin["name"], autoOpen=pin.get("autoOpen", False))
-                    if pin.get("startCapture"):
-                        voice.ensure_capture(pin)
+                    emit("voiceInfo", pin["id"], **info)
+                    capture.tick()
                 return
             if op == "open":
                 close(sid)
@@ -213,12 +232,17 @@ def serve(poll, sockets):
     poll.register(0, selectors.EVENT_READ)
     try:
         while True:
+            if router:
+                router.expire()
             if (agents or subscribed) and time.monotonic() >= next_check:
                 poll_agents()
                 next_check = time.monotonic() + 3
             timeout = max(0, next_check - time.monotonic()) if agents or subscribed else None
             for key, flags in poll.select(timeout):
                 sid, fd = key.data, key.fd
+                if callable(sid):
+                    sid(flags)
+                    continue
                 if isinstance(sid, tuple):
                     read_status(sid[1])
                     continue
@@ -252,6 +276,8 @@ def serve(poll, sockets):
                 except OSError:
                     close(sid, "终端已退出或连接中断")
     finally:
+        if router:
+            router.close()
         for proc, _ in queries.values():
             proc.terminate()
             proc.stdout.close()

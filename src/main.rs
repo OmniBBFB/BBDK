@@ -109,9 +109,13 @@ fn run() -> Result<ExitCode, String> {
             if !valid_thread_id(id) {
                 return Err("聊天需要完整的 Codex 会话 UUID".into());
             }
-            eprintln!(
-                "聊天已绑定会话 {id}。按住 Alt + X 说话，录音中加按 C 取消本段，直接松开发送。"
-            );
+            if env::var_os("BBDK_CHAT_WORKSPACE").as_deref() == Some(OsStr::new("1")) {
+                eprintln!("语音目标见 Workspace 底栏。按住 Alt + X 说话，按 C 取消本段。");
+            } else {
+                eprintln!(
+                    "聊天已绑定会话 {id}。按住 Alt + X 说话，录音中加按 C 取消本段，直接松开发送。"
+                );
+            }
             if cfg!(windows) {
                 let interpreter = env::var_os("BBDK_TTS_PYTHON").unwrap_or_else(|| python.clone());
                 let warmup = std::process::Command::new(interpreter)

@@ -10,15 +10,16 @@
 <script defer src="addon-fit.js"></script>
 <script defer src="addon-unicode11.js"></script>
 <script defer src="desktop.js"></script>
+<script defer src="markdown-it.js"></script>
+<script defer src="markdown.js"></script>
 <script defer src="chat.js"></script>
+<script defer src="voice-monitor.js"></script>
 <script defer src="ui.js"></script>
 </head>
 <body>
 <aside>
 <div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#8fe6bf"/><path d="M7 9v14l9-7V9zm11 7v7h7V9z" fill="#143329"/></svg>Workspace</div>
-<button class="primary" id="new" data-icon="plus">新建会话</button>
-<button id="ssh" data-kind="ssh" data-icon="pc">SSH 连接</button>
-<button id="openChat" data-icon="chat">直连聊天</button>
+<button class="primary" id="new" data-icon="plus">新建</button>
 <button id="next" data-icon="bell">待处理 <b id="count"></b><kbd>Alt N</kbd></button>
 <nav></nav>
 <section id="voicePreview" aria-label="语音输入" hidden>
@@ -33,6 +34,7 @@
     <span id="voiceHint"></span>
   </div>
 </section>
+<section id="quota" aria-label="Codex 额度" hidden></section>
 <button id="settings" data-icon="tune">连接设置</button>
 </aside>
 <main>
@@ -50,36 +52,62 @@
 <path d="M59 49h86M71 62l7 6-7 6m11 0h13" stroke="#87d8b1" stroke-linecap="round"/>
 <circle cx="68" cy="42" r="1" stroke="#87d8b1"/><circle cx="74" cy="42" r="1" stroke="#87d8b1"/>
 </svg>
-<h1>打开第一个会话</h1>
-<p>通过 agent-done 直连工作机，或打开终端。</p>
+<h1>打开工作区</h1>
 <div class="actions">
-<button data-kind="chat" data-icon="chat">Codex · 直连聊天</button>
-<button data-kind="codex" data-icon="code">Codex · SSH</button>
-<button data-kind="ssh" data-icon="terminal">远程 Shell</button>
-<button data-kind="local" data-icon="pc">本地终端</button>
+<button data-goal="codex" data-icon="code">Codex 会话</button>
+<button data-goal="terminal" data-icon="terminal">普通终端</button>
 </div>
 </div>
 </section>
 </main>
-<footer><span id="status"></span><span id="note"></span><span id="size"></span><button hidden id="voice" data-icon="mic"><span id="voiceName">连接 BBDK（WSL）</span><span id="voiceStatus"></span></button></footer>
-<dialog>
+<footer>
+<span id="activity" role="status" aria-label="Codex 会话统计">
+  <span>Codex <strong id="agents">0</strong></span>
+  <span>运行中 <strong id="running">0</strong></span>
+  <span>已完成 <strong id="completed">0</strong></span>
+</span>
+<span id="status"></span><span id="note"></span><span id="size"></span>
+<button hidden id="voice" data-icon="mic">连接 BBDK（WSL）</button>
+<button hidden id="voiceMonitorButton" data-icon="pulse" aria-haspopup="dialog" aria-controls="voiceMonitor"><span></span></button>
+<span hidden id="voiceIndicator" data-icon="mic" role="status"><span id="voiceName"></span><span id="voiceStatus"></span></span>
+<button hidden id="voicePin" aria-pressed="false">固定</button></footer>
+<dialog id="launcher" aria-labelledby="title">
 <form>
-<div class="row"><strong id="title"></strong><button type="button" id="cancel" data-icon="x" title="取消"></button></div>
+<div class="row">
+  <button type="button" id="back" data-icon="back" title="返回新建" hidden></button>
+  <strong id="title"></strong>
+  <button type="button" id="cancel" data-icon="x" title="取消"></button>
+</div>
+<div id="goals" hidden>
+  <button type="button" data-goal="codex" data-icon="code" aria-label="Codex 会话">
+    <strong>Codex 会话</strong><span>在聊天框或终端中使用</span>
+  </button>
+  <button type="button" data-goal="terminal" data-icon="terminal" aria-label="普通终端">
+    <strong>普通终端</strong><span>运行本地或远程命令</span>
+  </button>
+</div>
 <button type="button" id="settingsChat" data-icon="chat">配对与直连聊天</button>
+<section id="tunnel" hidden aria-label="WSL 反向连接">
+  <div class="row">
+    <strong>WSL 反向连接</strong>
+    <span id="tunnelState" role="status"></span>
+    <button type="button" id="tunnelToggle" disabled>开启</button>
+  </div>
+  <p id="tunnelTarget"></p>
+  <p id="tunnelDetail"></p>
+  <p>退出 Workspace 后继续运行，直到手动停止或注销 Windows。</p>
+</section>
 <div id="creation">
-<label>类型<select id="kind">
-  <option value="local">本地终端</option>
-  <option value="ssh">SSH · 远程 Shell</option>
-  <option value="codex">SSH · 远程 Codex</option>
-  <option value="chat">Codex · 直连聊天</option>
-  <optgroup label="兼容会话" id="compat">
-    <option value="screen-shell">Screen · 远程 Shell</option>
-    <option value="screen-codex">Screen · 远程 Codex</option>
-  </optgroup>
-</select></label>
-<label id="rendererField" hidden>窗格终端<select id="renderer">
-  <option value="xterm">xterm.js · 默认</option>
-  <option value="kitty">Kitty · 使用本机配置</option>
+<fieldset id="modes" aria-label="会话模式" aria-describedby="modeHint">
+  <button type="button" data-mode="gui" data-icon="chat">GUI 聊天</button>
+  <button type="button" data-mode="tui" data-icon="code">TUI 终端</button>
+  <button type="button" data-mode="local" data-icon="terminal">本地终端</button>
+  <button type="button" data-mode="wsl">本地 WSL</button>
+  <button type="button" data-mode="ssh" data-icon="pc">远程终端</button>
+</fieldset>
+<p id="modeHint" aria-live="polite"></p>
+<label id="rendererField" hidden>终端<select id="renderer">
+  <option value="xterm">内置终端 · xterm.js</option>
 </select></label>
 <div id="chatSetup" hidden>
   <div class="row"><span id="station"></span><button type="button" id="reloadChat" data-icon="reconnect">刷新</button></div>
@@ -99,6 +127,10 @@
 <label>SSH 目标<input id="host" required spellcheck="false" placeholder="user@host 或 SSH 别名" autocapitalize="none" autocomplete="off"></label>
 <label>工作目录<input id="cwd" required spellcheck="false" placeholder="~"></label>
 </div>
+<details id="advanced" hidden>
+  <summary>高级选项<span></span></summary>
+  <select id="kind" aria-label="远程运行方式"></select>
+</details>
 <p id="hint"></p>
 <button class="primary" id="submit"></button>
 </form>
@@ -108,8 +140,72 @@
     <h2></h2>
     <p></p>
     <input maxlength="44" aria-label="会话名称">
-    <div class="actions"><button type="button">取消</button><button class="primary" value="ok">确定</button></div>
+    <div class="actions">
+      <button type="button">取消</button>
+      <button class="primary" value="ok">确定</button>
+      <button value="retry" hidden></button>
+    </div>
   </form>
+</dialog>
+<dialog id="voiceMonitor" aria-labelledby="monitorTitle">
+  <div class="monitorHeader">
+    <h2 id="monitorTitle" data-icon="pulse">语音服务</h2>
+    <span id="monitorSample"></span>
+    <button id="monitorClose" autofocus data-icon="x" aria-label="关闭语音监控"></button>
+  </div>
+  <div class="monitorBody">
+    <div class="monitorStatus">
+      <strong id="monitorDevice"></strong><span id="monitorModel"></span>
+      <span id="monitorPhase"></span><span id="monitorChannel"></span>
+    </div>
+    <div id="monitorWarning" role="status"></div>
+    <div class="monitorControls">
+      <label for="monitorChoice">识别模型</label>
+      <select id="monitorChoice" disabled>
+        <option value="" disabled>等待模型信息</option>
+        <option value="small">Whisper Small</option>
+        <option value="large-v3-turbo">Whisper Large V3 Turbo</option>
+      </select>
+      <button id="monitorApply" class="primary" disabled>重启语音</button>
+      <span id="monitorResult" role="status"></span>
+    </div>
+    <section class="monitorTiming">
+      <div>
+        <h3>最近一次定稿</h3>
+        <strong id="monitorTotal"></strong>
+        <span id="monitorAudio"></span>
+      </div>
+      <div>
+        <div class="monitorLegend">
+          <span>草稿收尾 <strong id="monitorWait"></strong></span>
+          <span>整段识别 <strong id="monitorFinal"></strong></span>
+          <span>另计投递 <strong id="monitorDelivery"></strong></span>
+        </div>
+        <div class="monitorBar" aria-hidden="true"><i></i><i></i></div>
+        <span id="monitorStats"></span>
+      </div>
+    </section>
+    <details id="monitorHistory">
+      <summary></summary>
+      <div class="monitorScroll">
+        <table aria-label="本次进程的最近录音">
+          <thead><tr><th>完成时间</th><th>录音</th><th>草稿收尾</th><th>整段识别</th><th>定稿合计</th><th>投递</th><th>状态</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </details>
+    <section>
+      <div class="monitorSub"><h3>整机负载</h3><span id="monitorCard"></span></div>
+      <div id="monitorMeters"></div>
+    </section>
+    <section>
+      <div class="monitorSub"><h3>语音进程</h3><span>CPU 按整机算，内存为工作集</span></div>
+      <table id="monitorProcesses" aria-label="语音进程">
+        <thead><tr><th>服务</th><th>PID</th><th>CPU</th><th>内存</th><th>线程</th><th>运行时长</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </div>
 </dialog>
 </body>
 </html>

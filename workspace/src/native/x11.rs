@@ -1,4 +1,4 @@
-use super::{Layout, Panes, Phase, Rect};
+use super::{Layout, Panes, Phase};
 use serde_json::json;
 use std::collections::HashMap;
 use x11rb::{
@@ -131,7 +131,7 @@ impl Display {
         Some(w)
     }
 
-    pub fn events(&mut self, panes: &Panes, emit: impl Fn(serde_json::Value)) -> Result<()> {
+    pub fn events(&mut self, panes: &mut Panes, emit: impl Fn(serde_json::Value)) -> Result<()> {
         let c = &self.conn;
         let lookup = |w| {
             panes.iter().find_map(|(id, p)| {
@@ -208,7 +208,7 @@ impl Display {
                 .panes
                 .iter()
                 .find(|r| r.id == *id)
-                .and_then(|r| r.pixels(&layout, geometry.width, geometry.height));
+                .and_then(|r| r.pixels(&layout, geometry.width.into(), geometry.height.into()));
             if let Some((x, y, width, height)) = rect {
                 let area = ConfigureWindowAux::new()
                     .x(x)
@@ -243,26 +243,9 @@ impl Display {
     }
 }
 
-impl Rect {
-    fn pixels(&self, viewport: &Layout, width: u16, height: u16) -> Option<(i32, i32, u32, u32)> {
-        let x = |n: f64| {
-            (n / viewport.width * f64::from(width))
-                .round()
-                .clamp(0., f64::from(width)) as i32
-        };
-        let y = |n: f64| {
-            (n / viewport.height * f64::from(height))
-                .round()
-                .clamp(0., f64::from(height)) as i32
-        };
-        let (left, top) = (x(self.x), y(self.y));
-        let (w, h) = (x(self.x + self.width) - left, y(self.y + self.height) - top);
-        (w > 0 && h > 0).then_some((left, top, w as u32, h as u32))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::Rect;
     use super::*;
 
     fn layout() -> Layout {
@@ -374,11 +357,11 @@ mod tests {
         display.layout(&mut panes, layout())?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, focus);
         focus_window(parent)?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, window);
         // Simulate a late --start-as=hidden after focus moved to the child.
         display.conn.unmap_window(window)?.check()?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(
             display
                 .conn
@@ -390,17 +373,22 @@ mod tests {
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, window);
         let geometry = display.conn.get_geometry(window)?.reply()?;
         assert_eq!(
-            (geometry.x, geometry.y, geometry.width, geometry.height),
+            (
+                geometry.x,
+                geometry.y,
+                geometry.width.into(),
+                geometry.height.into()
+            ),
             (41, 80, 1179, 660)
         );
         // A queued reactivation must never steal focus back from another app.
         focus_window(other)?;
         focus_window(parent)?;
         focus_window(other)?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, other);
         focus_window(parent)?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, window);
 
         // A direct move from Kitty to its parent isn't an app reactivation.
@@ -419,7 +407,7 @@ mod tests {
                 },
             )?
             .check()?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, parent);
         display.layout(&mut panes, layout())?;
         let mut updated = layout();
@@ -430,7 +418,7 @@ mod tests {
         assert_eq!(display.conn.get_geometry(window)?.reply()?.width, 600);
         focus_window(other)?;
         focus_window(parent)?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, parent);
         display.layout(&mut panes, layout())?;
         focus_window(other)?;
@@ -443,7 +431,7 @@ mod tests {
             },
         )?;
         focus_window(parent)?;
-        display.events(&panes, |_| {})?;
+        display.events(&mut panes, |_| {})?;
         assert_eq!(display.conn.get_input_focus()?.reply()?.focus, parent);
         assert_eq!(
             display

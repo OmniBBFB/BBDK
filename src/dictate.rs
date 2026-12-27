@@ -96,7 +96,12 @@ fn send_final(thread: &str, text: &str) -> &'static str {
     "sent"
 }
 
-fn live_chat(python: &OsStr, config: Option<&Path>, thread: &str) -> io::Result<()> {
+fn live_chat(
+    python: &OsStr,
+    config: Option<&Path>,
+    thread: &str,
+    workspace: bool,
+) -> io::Result<()> {
     let mut modules = bbdk::asr::ASR_MODULES.to_vec();
     modules.push(("dictate", include_str!("../asr/dictate.py")));
     modules.push(("talk", include_str!("../asr/talk.py")));
@@ -116,15 +121,22 @@ fn live_chat(python: &OsStr, config: Option<&Path>, thread: &str) -> io::Result<
         .args(config)
         .env("HF_HUB_OFFLINE", "1")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        // Only the legacy recorder has a pipe to the pinned thread.
+        .stdout(if workspace {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .spawn()?;
     let mut ack = child.stdin.take().expect("piped stdin");
-    let lines = BufReader::new(child.stdout.take().expect("piped stdout"));
     let result = (|| -> io::Result<()> {
         ack.write_all(&serde_json::to_vec(&modules)?)?;
         ack.write_all(b"\n")?;
         ack.flush()?;
-        for line in lines.lines() {
+        let Some(stdout) = child.stdout.take() else {
+            return Ok(());
+        };
+        for line in BufReader::new(stdout).lines() {
             let raw: String = serde_json::from_str(&line?)?;
             let text = bbdk::single_line(&raw);
             if !text.is_empty() {
@@ -151,10 +163,11 @@ pub fn run(python: &OsStr, config: Option<&Path>, mode: Mode<'_>) -> Result<(), 
     if !cfg!(windows) {
         return Err("bbdk dictate requires a Windows desktop".into());
     }
-    eprintln!("正在加载本机 Whisper small…");
+    eprintln!("正在加载本机 Whisper 模型…");
     if let Mode::Chat(thread) = mode {
-        if std::env::var_os("BBDK_CHAT_PREVIEW").as_deref() == Some(OsStr::new("1")) {
-            return live_chat(python, config, thread).map_err(|e| e.to_string());
+        let workspace = std::env::var_os("BBDK_CHAT_WORKSPACE").as_deref() == Some(OsStr::new("1"));
+        if workspace || std::env::var_os("BBDK_CHAT_PREVIEW").as_deref() == Some(OsStr::new("1")) {
+            return live_chat(python, config, thread, workspace).map_err(|e| e.to_string());
         }
     }
     let mut asr = match mode {

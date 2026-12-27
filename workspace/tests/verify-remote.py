@@ -24,12 +24,28 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
     """Return fixed Responses events so the test never needs an account or paid inference."""
 
     def do_POST(self):
-        self.rfile.read(int(self.headers['Content-Length']))
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        reply = '工作站回复 OK'
+        if self.server.release:
+            if self.headers.get('Content-Encoding') == 'zstd':
+                body = subprocess.check_output(['zstd', '-dc'], input=body)
+            messages = [item['content'] for item in json.loads(body)['input'] if item.get('role') == 'user']
+            prompt = json.dumps(messages, ensure_ascii=False)
+            if '排队验证' in prompt:
+                reply = '排队消息已执行'
+            elif '同轮补充' in prompt:
+                reply = '收到补充'
+            elif '浏览器直连测试' in prompt:
+                # Keep the first request in flight until the browser has both steered and queued.
+                for _ in range(400):
+                    if self.server.release.exists():
+                        break
+                    time.sleep(.05)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         item = dict(type='message', id='msg_1', role='assistant', status='completed',
-                    content=[dict(type='output_text', text='工作站回复 OK')])
+                    content=[dict(type='output_text', text=reply)])
         response = dict(id='resp_1', object='response', status='completed', output=[item])
         for event, fields in [
             ('response.created', dict(response=dict(response, output=[], status='in_progress'))),
@@ -94,6 +110,7 @@ def verify(path, binaries, helper, browser):
                XDG_CONFIG_HOME=str(path / '.config'), XDG_RUNTIME_DIR=str(path), SSL_CERT_FILE=str(cert))
     with ExitStack() as stack:
         model = stack.enter_context(http.server.ThreadingHTTPServer(('127.0.0.1', 0), LocalModel))
+        model.release = path / 'release' if browser else None
         threading.Thread(target=model.serve_forever, daemon=True).start()
         stack.callback(model.shutdown)
         (home / 'config.toml').write_text(
@@ -132,10 +149,24 @@ def verify(path, binaries, helper, browser):
         if browser:
             client.stdin.close()
             assert client.wait(5) == 0
-            data = dict(config=env['XDG_CONFIG_HOME'], cert=str(cert),
+            data = dict(config=env['XDG_CONFIG_HOME'], cert=str(cert), release=str(model.release),
                         publicKey=info['public_key'], code=invite['code'])
             subprocess.run(['node', ROOT / 'tests/verify-direct.cjs', helper], input=json.dumps(data),
-                           text=True, check=True, timeout=50)
+                           text=True, check=True, timeout=60)
+            # Check the actual Codex session, independently of the helper's acknowledgements.
+            rollout, = list((home / 'sessions').rglob('*.jsonl'))
+            turns = []
+            for line in rollout.read_text().splitlines():
+                event = json.loads(line)
+                item = event['payload']
+                if event['type'] == 'event_msg' and item['type'] == 'task_started':
+                    turns.append([])
+                if event['type'] == 'response_item' and item.get('role') == 'user':
+                    for part in item['content']:
+                        if part.get('text') in ('浏览器直连测试', '同轮补充', '排队验证'):
+                            turns[-1].append(part['text'])
+            assert turns == [['浏览器直连测试', '同轮补充'], ['排队验证']], turns
+            print('PASS Codex turn boundaries', turns)
             return
 
         for retry in range(16):

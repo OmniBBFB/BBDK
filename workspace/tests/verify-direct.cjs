@@ -2,7 +2,7 @@
 const { chromium } = require('playwright-core');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -28,7 +28,9 @@ const assert = require('node:assert/strict');
         .catch(err => { if (!page.isClosed()) errors.push(err.message) });
     });
     await page.goto(pathToFileURL(path.resolve(__dirname, '../app/index.html')).href);
-    await page.click('#openChat');
+    await page.click('#new');
+    await page.click('#goals [data-goal=codex]');
+    await page.click('[data-mode=gui]');
     await page.waitForSelector('#pairCode:visible');
     assert.equal(await page.inputValue('#publicKey'), invitation.publicKey);
     if (process.env.WS_SCREENSHOTS) await page.screenshot({path:path.join(process.env.WS_SCREENSHOTS,'pairing.png')});
@@ -40,15 +42,27 @@ const assert = require('node:assert/strict');
     const editor = page.getByRole('textbox', {name:'给 Codex 发消息'});
     await editor.fill('浏览器直连测试');
     await page.getByRole('button', {name:'发送', exact:true}).click();
-    await page.getByText('工作站回复 OK', {exact:true}).waitFor();
-    await page.getByText('浏览器直连测试', {exact:true}).waitFor();
+    await page.getByRole('button', {name:'追加', exact:true}).waitFor();
+    await editor.fill('同轮补充');
+    await editor.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.composer textarea').value === '');
+    await page.getByRole('button', {name:'追加', exact:true}).waitFor();
+    await editor.fill('排队验证');
+    await editor.press('Tab');
+    assert.equal(await editor.inputValue(), '');
+    assert.equal(operations.filter(m => m === 'messages.send').length, 1);
+    writeFileSync(invitation.release, '');
+    for (const text of ['浏览器直连测试', '同轮补充', '收到补充', '排队验证', '排队消息已执行']) {
+      await page.locator('.history').getByText(text, {exact:true}).waitFor();
+    }
     if (process.env.WS_SCREENSHOTS) await page.screenshot({path:path.join(process.env.WS_SCREENSHOTS,'paired-chat.png')});
     await page.reload();
-    await page.getByText('工作站回复 OK', {exact:true}).waitFor();
+    await page.getByText('排队消息已执行', {exact:true}).waitFor();
     const storage = await page.evaluate(() => JSON.stringify(localStorage));
-    assert(!storage.includes('浏览器直连测试') && !storage.includes(invitation.code));
+    assert(!['浏览器直连测试','同轮补充','排队验证',invitation.code].some(s => storage.includes(s)));
     assert.deepEqual(errors, []);
-    for (const method of ['pair','sessions.create','messages.send']) {
+    assert.equal(operations.filter(op => op === 'messages.send').length, 2);
+    for (const method of ['pair','sessions.create','messages.steer']) {
       assert.equal(operations.filter(op => op === method).length, 1, method);
     }
     assert(!operations.some(op => ['open','voiceInfo'].includes(op)));

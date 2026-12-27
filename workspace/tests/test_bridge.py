@@ -15,19 +15,45 @@ class BridgeRoutingTest(unittest.TestCase):
     def setUp(self):
         self.sockets = Path("/tmp/test-sockets")
         self.view = dict(id="000000000001", kind="native", host="work", cwd="~/some project")
-        self.pin = dict(self.view, thread=str(uuid4()))
+        self.profile = dict(id=self.view["id"], host="work", thread=str(uuid4()), follow=True)
 
-    def test_only_pinned_view_resumes_the_voice_thread(self):
-        bound = bridge.command(self.view, self.sockets, self.pin)
-        self.assertIn("-R", bound)
-        self.assertTrue(bound[-1].endswith("agent-done codex resume " + self.pin["thread"]))
+    def test_voice_id_does_not_reserve_or_resume_a_pane(self):
+        for follow in (True, False):
+            profile = dict(self.profile, follow=follow, cwd="~", autoOpen=True)
+            with self.subTest(follow=follow):
+                cmd = bridge.command(self.view, self.sockets, profile)
+                self.assertTrue(cmd[-1].endswith("agent-done codex"))
+                screen = bridge.command(dict(self.view, kind="codex"), self.sockets, profile)
+                self.assertIn("screen -U", screen[-1])
 
+    def test_voice_forwarding_and_control_path_depend_only_on_host(self):
         other_view = dict(self.view, id="000000000002")
-        new = bridge.command(other_view, self.sockets, self.pin)
-        self.assertTrue(new[-1].endswith("agent-done codex"))
+        cmd = bridge.command(other_view, self.sockets, self.profile)
+        self.assertEqual(cmd[cmd.index("-R") + 1], "127.0.0.1:2223:127.0.0.1:22")
+        self.assertEqual(cmd[cmd.index("-S") + 1], str(bridge.voice.MASTER / "%C"))
+        self.assertTrue(cmd[-1].endswith("agent-done codex"))
 
-        other_host = bridge.command(dict(other_view, host="elsewhere"), self.sockets, self.pin)
+        other_host = bridge.command(dict(self.view, host="elsewhere"), self.sockets, self.profile)
         self.assertNotIn("-R", other_host)
+        self.assertEqual(other_host[other_host.index("-S") + 1], str(self.sockets / "%C"))
+
+    def test_explicit_native_resume_does_not_require_or_use_the_voice_profile(self):
+        thread = str(uuid4())
+        view = dict(self.view, resumeThread=thread)
+        for profile in (None, self.profile, dict(self.profile, host="elsewhere")):
+            with self.subTest(profile=profile):
+                cmd = bridge.command(view, self.sockets, profile)
+                self.assertTrue(cmd[-1].endswith("agent-done codex resume " + thread))
+
+    def test_refuse_invalid_or_non_native_resume(self):
+        thread = "01234567-89ab-4cde-8012-3456789abcde"
+        for invalid in (None, False, 123, "", thread.upper(), thread.replace("-", ""),
+                        "{" + thread + "}", thread + "\n", thread + "; echo bad"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                bridge.command(dict(self.view, resumeThread=invalid), self.sockets)
+        for kind in ("local", "shell", "codex"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                bridge.command(dict(self.view, kind=kind, resumeThread=thread), self.sockets)
 
     def test_voice_request_without_configuration_has_a_response(self):
         request = dict(op="voiceInfo", id="000000000000")
@@ -36,16 +62,14 @@ class BridgeRoutingTest(unittest.TestCase):
                                 check=True, timeout=5)
         self.assertEqual(json.loads(result.stdout)["op"], "voiceError")
 
-    def test_pinned_id_rejects_changed_target(self):
-        for change in (dict(host="elsewhere"), dict(cwd="~"), dict(kind="codex")):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                bridge.command(dict(self.view, **change), self.sockets, self.pin)
-
     def test_screen_compatibility_quotes_project_directory(self):
         cmd = bridge.command(dict(self.view, kind="codex"), self.sockets)
         self.assertIn("screen -U -d -R -S ws-" + self.view["id"], cmd[-1])
         self.assertIn('cd -- "$HOME"/\'some project\'', cmd[-1])
         self.assertNotIn("-R", cmd)
+        self.assertIn('tui.terminal_title=["status","thread-title"]', cmd[-1])
+        shell = bridge.command(dict(self.view, kind="shell"), self.sockets)
+        self.assertNotIn("terminal_title", shell[-1])
 
     def test_invalid_ssh_target_and_multiline_directory_are_rejected(self):
         for change in (dict(host=""), dict(host="-x"), dict(cwd="one\ntwo")):

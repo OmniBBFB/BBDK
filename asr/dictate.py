@@ -25,6 +25,8 @@ def notice(message):
 class Hotkey:
     def __init__(self):
         self.api = ctypes.WinDLL("user32", use_last_error=True)
+        self.tick_count = ctypes.WinDLL("kernel32").GetTickCount
+        self.tick_count.restype = wintypes.DWORD
         self.api.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
         self.api.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
         self.api.GetAsyncKeyState.argtypes = (ctypes.c_int,)
@@ -46,8 +48,15 @@ class Hotkey:
         msg = wintypes.MSG()
         while self.api.PeekMessageW(ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, 1):
             if msg.wParam == hotkey_id:
+                if hotkey_id == HOTKEY_ID:
+                    self.press_tick = msg.time
                 return True
         return False
+
+    def pressed_at(self):
+        # MSG.time and GetTickCount share a 32-bit millisecond clock.
+        delay = (self.tick_count() - self.press_tick) & 0xffffffff
+        return time.time_ns() // 1_000_000 - delay
 
     def down(self, key):
         return bool(self.api.GetAsyncKeyState(key) & 0x8000)
