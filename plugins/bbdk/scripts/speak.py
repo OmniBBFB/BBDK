@@ -15,9 +15,9 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOL = {
     "name": "speak",
     "description": (
-        "Optionally queue one short, natural spoken sentence for the current BBDK voice "
+        "Submit one short, natural sentence for immediate playback for the current BBDK voice "
         "request. Never read the screen answer aloud. Skip for "
-        "typed input or when silence is better. The player runs only after completion."
+        "typed input or when silence is better. Submit as soon as the spoken answer is ready, without waiting for the screen response."
     ),
     "inputSchema": {
         "type": "object",
@@ -119,7 +119,7 @@ def speak(args, meta):
         return False, "本轮已提交播报。"
     except (OSError, ValueError, RecursionError):
         return False, "未提交。需要有效的当前语音请求和不超过 120 字的单行纯文本。"
-    return True, "已提交，等待本轮完成。"
+    return True, "已提交播放。"
 
 
 def handle(message):
@@ -139,7 +139,7 @@ def handle(message):
         response["result"] = {
             "protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "bbdk", "version": "0.2.0"},
+            "serverInfo": {"name": "bbdk", "version": "0.3.0"},
         }
     elif method == "ping":
         response["result"] = {}

@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod helpers;
+#[cfg(windows)]
+mod key_menu;
 #[cfg(any(windows, target_os = "linux"))]
 mod native;
 mod quota;
@@ -264,6 +266,8 @@ fn main() {
                 .on_navigation(trusted)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(windows)]
+            key_menu::install(_window.hwnd()?.0)?;
             #[cfg(any(windows, target_os = "linux"))]
             app.manage(native::Host::new(&_window));
             Ok(())

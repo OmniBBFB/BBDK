@@ -117,6 +117,26 @@ def reserve(thread):
     return ticket
 
 
+def playback_ticket(thread):
+    # A Workspace watcher opens this rollout before the submission can reach Codex.
+    # Standalone input still works with the pinned watcher or no player at all.
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        try:
+            client.connect(str(endpoint("voice")))
+            client.sendall(json.dumps({"thread": str(thread)}).encode() + b"\n")
+            with client.makefile("rb") as stream:
+                result = json.loads(stream.readline(4096))
+            ident = result.get("reply_id") if isinstance(result, dict) else None
+            if isinstance(ident, str) and re.fullmatch("[0-9a-f]{32}", ident):
+                ticket = replies() / ident
+                if owned(ticket, thread):
+                    return ticket
+        except (OSError, ValueError, RecursionError):
+            pass
+    return reserve(thread)
+
+
 @contextlib.contextmanager
 def connect_codex():
     # Only the workstation uses WebSockets. Windows embeds this module in the WSL relay.
@@ -224,7 +244,7 @@ def enqueue(thread, text, *, pane=None):
     try:
         if pane is not None:
             check_view(pane, thread)
-        ticket = reserve(thread)
+        ticket = playback_ticket(thread)
         with connect_codex() as client:
             detail = queue_voice(client, thread, ticket, text, pane)
     except SubmissionUnconfirmed:

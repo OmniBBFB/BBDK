@@ -1,6 +1,6 @@
 # BBDK 仓库 · Workspace 桌面客户端与语音服务
 
-在 macOS、Windows 或 Linux 上打开 [Workspace](workspace/README.md)，点「新建」→「Codex 会话」→「GUI 聊天」配对 agent-done，无需 WSL 或 SSH 即可新建和继续 Codex 会话。也可以把聊天与终端放在同一个窗口内分屏显示。在 Windows 上连接 BBDK 后，左下角显示口述草稿。按住 Alt + X 说话，松键后 BBDK 把定稿发给固定的 Codex 会话。切换窗格只改变键盘焦点。
+在 macOS、Windows 或 Linux 上打开 [Workspace](workspace/README.md)，点「新建」→「Codex 会话」→「GUI 聊天」配对 agent-done，无需 WSL 或 SSH 即可新建和继续 Codex 会话。也可以把聊天与终端放在同一个窗口内分屏显示。在 Windows 上连接 BBDK 后，左下角显示口述草稿。按住 Alt + X 说话，按下时确定本段目标会话，松开后发送定稿。默认跟随窗格，也可以固定目标。
 
 ## 产品方向与代码位置
 
@@ -94,7 +94,7 @@ cmd /d /c ".\target\release\bbdk.exe whatever-talk --config asr/dev-terms.exampl
 
 ### 在当前 Codex 会话做语音聊天
 
-Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机使用所选的 Whisper 模型识别整段录音，BBDK 将非空定稿发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。Agent 可以另写一句话交给 CosyVoice 3，在本轮结束时播放。没有提交短句就保持安静。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
+Windows 上运行 `bbdk chat`，按住 **Alt + X** 说话，松开后本机使用所选的 Whisper 模型识别整段录音，BBDK 将非空定稿发送给绑定的 Codex 会话。可停留在任意窗口。工作机让 Codex 接续同一会话，已有任务时按会话队列处理。Agent 可以另写一句话交给 CosyVoice 3，提交后立即排入播放队列。没有提交短句就保持安静。聊天模式不获取文字插入点，不操作系统剪贴板，也不需要按回车。
 
 在已部署的 Windows 上重新启动聊天：
 
@@ -130,12 +130,12 @@ codex plugin list --marketplace bbdk-local --json
 安装后应显示 `bbdk@bbdk-local` 已启用。更新代码后重新安装命令和插件。从 0.1.0 升级时，请在两轮对话之间停掉旧服务，按下一节用虚拟环境重新启动输入服务。已使用虚拟环境的服务可通过 `systemctl --user restart bbdk-chat bbdk-chat-input` 加载新版脚本。
 
 - 语音消息正文只有本机生成的转写定稿。工作机通过独立的 `skill` 输入选择 `bbdk:voice`，通过 `clientUserMessageId` 关联请求。无需手动输入技能名或授权钩子。模型直接理解听写结果，识别明确的改口，遇到影响操作的重要歧义再问。键盘输入不会自动加载这套规则。
-- 模型可选择不说话，也可以在最终回答前调用一次 `speak(text)`。工具未加载时，可由 Agent 用 `bbdk-speak --current` 从标准输入接收口播。两种方式均由后台按会话匹配。短句通常只说结论、完成事项或一个待确认的问题。上限为单行 120 字，不接受表格、链接或代码块。完整文字照常显示。工具参数可能在 Codex 的调用记录中可见。
-- 播报器只在对应会话的顶层任务完成后读取本次短句。取消、没有短句、播放失败或重复完成事件都不会触发全文朗读。短句暂存于工作机的 `~/.cache/bbdk-chat/replies/` 私有请求目录，消费后删除。同一会话下次投递时清理超过 24 小时的残留请求。
+- 模型可选择不说话，也可以在短句准备好时调用一次 `speak(text)`。工具未加载时，可由 Agent 用 `bbdk-speak --current` 从标准输入接收口播。两种方式均由后台按会话匹配。短句通常只说结论、完成事项或一个待确认的问题。上限为单行 120 字，不接受表格、链接或代码块。完整文字照常显示。工具参数可能在 Codex 的调用记录中可见。
+- 播报器收到短句就开始处理，无需等待任务完成。每个语音请求只播一次。未提交时取消不会发声，已提交的声音不能靠取消任务撤回。短句暂存在工作机的 `~/.cache/bbdk-chat/replies/` 私有目录，结束或切换请求时清理。同一会话下次投递时清理超过 24 小时的残留请求。
 
 ### 启动工作机服务
 
-输入和播报分别运行。Workspace 跟随模式下，将 `CHANNEL_ID` 换成语音配置里的通道 UUID。只有需要播报时才启动第二个服务，将 `THREAD_ID` 换成要播报的 Codex 会话 UUID。使用独立的固定投递模式时，输入通道填写指定的 Codex 会话 UUID。
+输入和播报分别运行。Workspace 跟随模式下，将 `CHANNEL_ID` 换成语音配置里的通道 UUID。需要播报时启动第二个服务，并指定已安装的语音技能路径。使用独立的固定投递模式时，输入通道填写指定的 Codex 会话 UUID。
 
 在工作机的仓库根目录运行以下 Bash 命令。将 `WINDOWS_USER` 换成 Windows 用户目录名，按实际设置调整 WSL 登录名和 SSH 控制套接字。Windows 使用默认 WSL 发行版及同一 WSL 用户。
 
@@ -148,16 +148,16 @@ systemd-run --user --unit=bbdk-chat-input --collect -p Restart=on-failure -p Res
   --setenv=BBDK_CHAT_WORKSPACE=1 \
   "$repo/.venv/bin/python" -u "$repo/chat/input.py" serve "$channel" -- /usr/bin/ssh "${ssh_args[@]}"
 
-# 可选，仅播报指定会话的回复
-thread=THREAD_ID
+# 可选，播报跟随 Workspace 语音目标。升级插件后请核对版本路径。
+skill="$HOME/.codex/plugins/cache/bbdk-local/bbdk/0.3.0/skills/voice/SKILL.md"
 systemd-run --user --unit=bbdk-chat --collect \
-  /usr/bin/python3 -u "$repo/chat/watch.py" "$thread" -- /usr/bin/ssh "${ssh_args[@]}" \
+  /usr/bin/python3 -u "$repo/chat/watch.py" --follow-workspace "$skill" "$channel" -- /usr/bin/ssh "${ssh_args[@]}" \
   'cd "/mnt/c/Users/WINDOWS_USER/AppData/Local/bbdk" && /mnt/c/Windows/System32/cmd.exe /d /c bbdk.cmd speak --engine cosyvoice3 -'
 ```
 
 输入服务在 WSL 建立当前用户专用的会话套接字，经现有 SSH 通道接收定稿，通过本机 Codex 控制套接字调用 `thread/queue/add` 排队。`BBDK_CHAT_WORKSPACE=1` 允许接收来自已连接 Workspace 的托管会话请求。入队前会核对 agent-done 的活动窗格、进程和会话 ID。省略该设置时，工作机只接受原有固定会话的文本请求。升级已有临时服务时，需用上面的新参数重新创建输入服务。
 
-**播报单独配置。** 每个 `watch.py` 进程只播放指定会话的语音回复。输入跟随不会改变播报范围。输出服务从会话日志当前位置开始，按请求号与会话配对，每轮最多播放一次独立短句。语音技能被禁用时只投递转写定稿。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
+**播报单独配置。** 启用 `--follow-workspace` 后，工作机通过用户专用的 `~/.cache/bbdk-chat/voice.sock` 接收登记。直连聊天需要支持 `voice` 的 Agent Done。它会在新消息和同轮追加之前登记目标会话，并向 Codex 传递技能和本次请求号。工作站未运行播报服务时仍发送文字。若只想监听一个指定会话，省略该选项和技能路径并将通道参数换成该会话 UUID。工作机上用 `systemctl --user stop bbdk-chat` 单独停播，用 `systemctl --user stop bbdk-chat-input` 单独停止直发。恢复时重新运行对应服务的启动命令。
 
 ### 可选的文本后处理
 
@@ -194,7 +194,7 @@ systemd-run --user --unit=bbdk-chat --collect \
 
 聊天播报使用 `bbdk speak --engine cosyvoice3 -`，从标准输入读取独立短句。独立运行 `speak` 时默认使用 Piper。CosyVoice 3 运行时需要 `runtime/cosyvoice-server.exe` 和对应 DLL，模型目录需要 `models/CosyVoice3-2512_F16.gguf` 和 `models/public-prompt.gguf`。默认根目录为 `%LOCALAPPDATA%\bbdk\cosyvoice3`，也可通过 `BBDK_COSY_HOME` 指向已有部署。
 
-启动聊天或首次播报时加载模型，空闲时继续驻留显存。任务结束后，Windows 按句合成口播。第一段就绪即开始播放，播放时预先合成下一段。引号跟随原句，较长的句子优先在自然停顿处分段。
+启动聊天或首次播报时加载模型，空闲时继续驻留显存。收到独立短句后，Windows 按句合成口播。第一段就绪即开始播放，播放时预先合成下一段。引号跟随原句，较长的句子优先在自然停顿处分段。
 
 Windows PowerShell 可随时控制聊天播报：
 

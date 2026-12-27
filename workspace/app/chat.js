@@ -407,6 +407,7 @@ function chatController(){
       if(!spoken&&!entry)staleDraft=false;
       const expected=entry?'':turn;
       const params={session_id,text};
+      if(spoken)params.voice=true;
       if(expected)params.expected_turn_id=expected;
       if(entry){
         if(!entry.query)entry.revision=v.revision;
