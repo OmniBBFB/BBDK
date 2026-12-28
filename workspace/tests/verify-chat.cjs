@@ -81,7 +81,7 @@ const path = require('node:path');
             '[伪装](http://127.0.0.1:8766@example.org/diff)',
           ].join('\n');
           const items = [
-            {message_id:'m2',text:reply,role:'assistant',truncated:true},
+            {message_id:'m2',text:reply,role:'assistant',truncated:false},
             {message_id:'m1',text:'**private message**\n<em>raw</em>',role:'user'},
           ];
           if(sent) items.unshift({message_id:'m3',text:'draft text',role:'user'});
@@ -115,6 +115,17 @@ const path = require('node:path');
     assert.equal(await page.locator('#chatSession option').count(),3);
     await page.click('#cancel');
     await page.setViewportSize({width:700,height:460});
+    await page.click('#new');
+    assert.deepEqual(await page.locator('#goals strong:visible').allTextContents(),
+      ['继续最近会话','新建聊天','用终端打开','普通终端']);
+    await page.getByRole('button',{name:'继续最近会话'}).click();
+    await waitText('#submit','打开聊天');
+    assert.equal(await page.inputValue('#chatSession'),'new');
+    assert.equal((await requests('sessions.create')).length,0);
+    await page.click('#back');
+    await page.getByRole('button',{name:'用终端打开'}).click();
+    assert.equal(await page.inputValue('#kind'),'codex');
+    await page.click('#cancel');
     await page.evaluate(()=>{window.holdInfo=true});
     const openChat=async()=>{
       await page.click('#new');
@@ -184,7 +195,7 @@ const path = require('node:path');
     assert.equal(await page.getByRole('group',{name:'你',exact:true}).textContent(),'**private message**\n<em>raw</em>');
     const reply = page.locator('.history .assistant');
     assert.deepEqual(await reply.locator('h2, br + strong, li em, li code, blockquote p, th, small').allTextContents(),
-      ['结果','第二行','列表','code','引用','名称','值','此条消息已截断']);
+      ['结果','第二行','列表','code','引用','名称','值']);
     assert.ok(await page.getByRole('group',{name:'Codex',exact:true}).isVisible());
     await reply.getByRole('button',{name:'复制代码'}).click();
     await waitText('#note','代码已复制');

@@ -60,7 +60,7 @@ func TestStdioIdentityAndMethodScope(t *testing.T) {
 	if len(key) != 2 || key["paired"] != false || key["public_key"] != call("info").Result.(map[string]any)["public_key"] {
 		t.Fatal("expected one stable public key and unpaired flag")
 	}
-	for method, want := range map[string]string{"sessions.create": "unpaired", "sessions.close": "unpaired", "sessions.closed": "unpaired", "sessions.auto_approve.set": "invalid_request", "pair": "invalid_pairing"} {
+	for method, want := range map[string]string{"sessions.create": "unpaired", "sessions.close": "unpaired", "sessions.closed": "unpaired", "sessions.titles": "unpaired", "sessions.auto_approve.set": "invalid_request", "pair": "invalid_pairing"} {
 		if got := call(method).Error; got != want {
 			t.Errorf("%s: got %q, want %q", method, got, want)
 		}

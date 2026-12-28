@@ -278,8 +278,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             helpers::helper_send,
             quota::codex_quota,
-            quota::chat_outcomes,
-            quota::chat_titles,
             #[cfg(windows)]
             helpers::reverse_tunnel,
             #[cfg(windows)]

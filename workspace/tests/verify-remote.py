@@ -33,6 +33,8 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
             prompt = json.dumps(messages, ensure_ascii=False)
             if '排队验证' in prompt:
                 reply = '排队消息已执行'
+                if getattr(self.server, 'browser', False):
+                    reply += '\n\n```text\n开头' + ('中文' * 48000) + '结尾\n```\n\n[验收](http://127.0.0.1:8766/r/long)'
             elif '同轮补充' in prompt:
                 reply = '收到补充'
                 if getattr(self.server, 'hold_steer', False):
@@ -52,9 +54,9 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        item = dict(type='message', id='msg_1', role='assistant', status='completed',
+        item = dict(type='message', id='msg_' + uuid4().hex, role='assistant', status='completed',
                     content=[dict(type='output_text', text=reply)])
-        response = dict(id='resp_1', object='response', status='completed', output=[item])
+        response = dict(id='resp_' + uuid4().hex, object='response', status='completed', output=[item])
         for event, fields in [
             ('response.created', dict(response=dict(response, output=[], status='in_progress'))),
             ('response.output_item.added', dict(output_index=0, item=dict(item, content=[], status='in_progress'))),
@@ -114,7 +116,10 @@ def verify_close(path, client, second, session, model):
     # Let the relay's one-second frame budget reset after the startup burst.
     time.sleep(1.05)
     survivor = rpc(second, 'sessions.create', **intent())['session_id']
-    wait_for_session(second, session, 'idle')
+    complete = wait_for_session(second, session, 'idle')
+    assert complete['last_turn']['outcome'] == 'done' and complete['last_turn']['id']
+    assert rpc(second, 'sessions.titles', session_ids=[session]) == {'titles': {}}
+    assert rpc(client, 'sessions.titles', session_ids=[session])['titles'][session]
     wait_for_session(client, survivor, 'idle')
     query = dict(session_ids=[session, survivor, 'never-seen'])
     assert rpc(client, 'sessions.closed', **query)['session_ids'] == []
@@ -135,6 +140,7 @@ def verify_close(path, client, second, session, model):
         assert rpc(second, 'messages.send', session_id=survivor, text='浏览器直连测试',
                    **intent())['status'] == 'accepted'
         running = wait_for_session(client, survivor, 'running')
+        assert 'last_turn' not in running
         turn = running['close_turn_id']
         for extra in [{}, {'expected_turn_id': 'stale'}]:
             try:
@@ -253,6 +259,7 @@ def verify(path, binaries, helper, browser, voice):
                XDG_CONFIG_HOME=str(path / '.config'), XDG_RUNTIME_DIR=str(path), SSL_CERT_FILE=str(cert))
     with ExitStack() as stack:
         model = stack.enter_context(http.server.ThreadingHTTPServer(('127.0.0.1', 0), LocalModel))
+        model.browser = browser
         model.release = path / 'release' if browser else None
         threading.Thread(target=model.serve_forever, daemon=True).start()
         stack.callback(model.shutdown)

@@ -23,8 +23,6 @@ module.exports = function install(platform = 'Win32') {
             if (window.nativeError) throw Error(window.nativeError);
             break;
           case 'native_layout': case 'native_close': break;
-          case 'chat_titles': return window.titleReply?.(args) ?? null;
-          case 'chat_outcomes': return window.outcomeReply?.(args.sessions) ?? null;
           case 'codex_quota': return window.quotaReply?.() ?? null;
           case 'reverse_tunnel': return window.tunnelReply?.(args.action) ?? {state:'unconfigured'};
           case 'helper_send':

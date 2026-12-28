@@ -12,6 +12,7 @@
 <script defer src="desktop.js"></script>
 <script defer src="markdown-it.js"></script>
 <script defer src="markdown.js"></script>
+<script defer src="history.js"></script>
 <script defer src="chat.js"></script>
 <script defer src="voice-monitor.js"></script>
 <script defer src="ui.js"></script>
@@ -19,8 +20,8 @@
 <body>
 <aside>
 <div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#8fe6bf"/><path d="M7 9v14l9-7V9zm11 7v7h7V9z" fill="#143329"/></svg>Workspace</div>
-<button class="primary" id="new" data-icon="plus">新建</button>
 <button id="stationChats" data-icon="chat" title="查看工作站上的会话" hidden>工作站会话</button>
+<button class="primary" id="new" data-icon="plus">新建</button>
 <button id="next" data-icon="bell">待处理 <b id="count"></b><kbd>Alt N</kbd></button>
 <nav></nav>
 <section id="voicePreview" aria-label="语音输入" hidden>
@@ -80,8 +81,14 @@
   <button type="button" id="cancel" data-icon="x" title="取消"></button>
 </div>
 <div id="goals" hidden>
+  <button type="button" id="continueChat" data-icon="chat" aria-label="继续最近会话" hidden>
+    <strong>继续最近会话</strong><span>选择工作站上的已有会话</span>
+  </button>
   <button type="button" data-goal="codex" data-icon="code" aria-label="Codex 会话">
     <strong>Codex 会话</strong><span>在聊天框或终端中使用</span>
+  </button>
+  <button type="button" id="openTui" data-icon="terminal" aria-label="用终端打开" hidden>
+    <strong>用终端打开</strong><span>在终端中使用 Codex</span>
   </button>
   <button type="button" data-goal="terminal" data-icon="terminal" aria-label="普通终端">
     <strong>普通终端</strong><span>运行本地或远程命令</span>
@@ -170,7 +177,7 @@
       <label for="monitorChoice">识别模型</label>
       <select id="monitorChoice" disabled>
         <option value="" disabled>等待模型信息</option>
-        <option value="small">Whisper Small</option>
+        <option value="small">Whisper small</option>
         <option value="large-v3-turbo">Whisper Large V3 Turbo</option>
       </select>
       <button id="monitorApply" class="primary" disabled>重启语音</button>

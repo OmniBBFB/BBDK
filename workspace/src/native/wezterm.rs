@@ -60,7 +60,6 @@ pub(super) fn command(path: &Path, tag: &str, target: &Target) -> Result<Command
             cmd.args(["--domain", "local", "--"])
                 .args(target::command(target)?.get_argv());
         }
-        _ => return Err("内嵌 WezTerm 仅支持本地终端、SSH 和远程 Codex".into()),
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -111,10 +110,5 @@ mod tests {
                 serde_json::from_value(json!({"kind":kind,"host":"-oProxyCommand=bad"})).unwrap();
             assert!(build(&invalid).is_err());
         }
-        let screen = serde_json::from_value(
-            json!({"kind":"screen-shell","host":"work","session":"0123456789ab"}),
-        )
-        .unwrap();
-        assert!(build(&screen).is_err());
     }
 }

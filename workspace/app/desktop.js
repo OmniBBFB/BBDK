@@ -8,7 +8,7 @@ const desktop = (() => {
   const mac = /Mac/.test(navigator.platform);
   const linux = /Linux/.test(navigator.platform);
   let subscription, sequence = 0;
-  const wsl = {wsl:'local', managed:'native', 'screen-codex':'codex', 'screen-shell':'shell'};
+  const wsl = {wsl:'local', managed:'native'};
 
   function listen(receive) {
     if (!api) return;
@@ -54,7 +54,7 @@ const desktop = (() => {
       };
     }
     const id = ++sequence;
-    const target = {kind,host,cwd,session:session.id};
+    const target = {kind,host,cwd};
     const command = (op, fields = {}) => api.core.invoke(op,{id,...fields});
     let closed = false, started = false;
     return {
@@ -88,8 +88,6 @@ const desktop = (() => {
     windows, mac, linux, listen, send, terminal, nativeAvailable, nativeTerminal,
     voiceResources: thread => api.core.invoke('voice_resources',{thread}),
     manageVoice: request => api.core.invoke('voice_manage',request),
-    chatTitles: async args => api ? api.core.invoke('chat_titles',args) : null,
-    chatOutcomes: async sessions => api ? api.core.invoke('chat_outcomes',{sessions}) : null,
     codexQuota: () => api ? api.core.invoke('codex_quota') : null,
     reverseTunnel: action => api.core.invoke('reverse_tunnel',{action}),
     nativeLayout: layout => api.core.invoke('native_layout',{layout}),

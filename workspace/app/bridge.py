@@ -39,7 +39,7 @@ def command(msg, sockets, pin=None):
             raise ValueError("仅支持使用规范的 UUID 恢复托管会话")
     if kind == "local":
         return [pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash", "-l"]
-    if kind not in ("codex", "shell", "native"):
+    if kind != "native":
         raise ValueError("未知会话类型")
     host = msg["host"].strip()
     if not re.fullmatch(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", host, re.ASCII):
@@ -54,17 +54,10 @@ def command(msg, sockets, pin=None):
     else:
         path = shlex.quote(cwd)
 
-    run = ("codex -c " + shlex.quote('tui.terminal_title=["status","thread-title"]')
-           if kind == "codex" else '"$SHELL" -l')
-    # Screen in a Chinese locale doubles ambiguous glyphs like ─ and █.
-    # Match xterm.js for Screen only, then restore the caller's locale.
-    remote = (f"cd -- {path} && exec env LC_ALL=C.UTF-8 screen -U -d -R -S ws-{msg['id']} "
-              f'-T screen-256color env LC_ALL="${{LC_ALL-}}" {run}')
-    if kind == "native":
-        remote = (f'cd -- {path} && export PATH="$HOME/.local/bin:$PATH" '
-                  f'WORKSPACE_VIEW=WS-{msg["id"]} && exec agent-done codex')
-        if resume:
-            remote += " resume " + resume
+    remote = (f'cd -- {path} && export PATH="$HOME/.local/bin:$PATH" '
+              f'WORKSPACE_VIEW=WS-{msg["id"]} && exec agent-done codex')
+    if resume:
+        remote += " resume " + resume
     forwarding = ["-R", "127.0.0.1:2223:127.0.0.1:22"] if pin and host == pin["host"] else []
     return ["ssh", "-tt", "-e", "none", "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
@@ -174,7 +167,7 @@ def serve(poll, sockets):
         if sid in sessions:
             fd, _ = sessions.pop(sid)
             poll.unregister(fd)
-            os.close(fd)  # Terminal hangup detaches Screen on the other end.
+            os.close(fd)
         if detail is not None:
             emit("exit", sid, detail=detail)
 

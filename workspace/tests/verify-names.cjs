@@ -19,7 +19,6 @@ const path = require('node:path');
           {id:'222222222222',kind:'managed',name:'托管 Codex 1',host:'work',cwd:'~'},
           {id:'333333333333',kind:'ssh',name:'SSH 1',host:'work',cwd:'~/repo'},
           {id:'555555555555',kind:'codex',name:'Codex 1',host:'work',cwd:'~'},
-          {id:'666666666666',kind:'screen-codex',name:'Screen Codex 1',host:'work',cwd:'~'},
           {id:'444444444444',kind:'chat',name:'自定义',thread:'b',workstation:'work',stationKey:'key'}
         ];
         const active=sessions[0].id;
@@ -116,16 +115,13 @@ const path = require('node:path');
     await expectCurrent('新标题');
     await terminal('',true);
     await expectCurrent('Codex');
-    await connect('Screen Codex');
-    await page.evaluate(()=>emit({op:'output',id:'666666666666',data:btoa('\x1b]2;gnu-screen\x07')}));
-    await expectCurrent('gnu-screen');
     await connect('工作终端');
     await edit('工作终端','');
     await expectCurrent('SSH · repo');
     await terminal('\x1b]2;private shell command\x07');
     await page.waitForFunction(()=>calls.some(c=>c.op==='ack_pty'&&c.id===2));
     await expectCurrent('SSH · repo');
-    assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/状态 栏 改造|远端最新名称|CLI 改名|gnu-screen/);
+    assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/状态 栏 改造|远端最新名称|CLI 改名/);
     await page.evaluate(()=>{
       window.onlineChats=[];
       window.titleReply=()=>new Promise(resolve=>window.deliverTitles=resolve);
@@ -134,6 +130,8 @@ const path = require('node:path');
         const reply=result=>queueMicrotask(()=>emit({op:'remote',id:m.id,result}));
         if(m.method==='info')reply({paired:true,workstation:'work',station_key:'key',device_id:'windows'});
         if(m.method==='sessions.list')reply({items:onlineChats});
+        if(m.method==='sessions.titles')Promise.resolve(titleReply()).then(titles=>reply({titles}));
+        if(m.method==='sessions.closed')reply({session_ids:[]});
       };
       emit({op:'remoteChanged'});
     });
@@ -159,8 +157,8 @@ const path = require('node:path');
       emit({op:'remoteChanged'});
     });
     await row('自定义').filter({hasText:'运行中'}).waitFor();
-    const lookup={op:'chat_titles',workstation:'work',peer:'windows',sessions:[await page.evaluate(()=>directID)]};
-    assert.deepEqual(await page.evaluate(()=>calls.filter(c=>c.op==='chat_titles')),[lookup,lookup]);
+    const lookup={session_ids:[await page.evaluate(()=>directID)]};
+    assert.deepEqual(await page.evaluate(()=>log.filter(m=>m.method==='sessions.titles').map(m=>m.params)),[lookup,lookup]);
     assert.deepEqual(errors,[]);
     console.log('PASS sidebar names, live and offline titles, stale replies, manual override, reset, SSH and managed thread switch');
   } finally {await browser.close()}

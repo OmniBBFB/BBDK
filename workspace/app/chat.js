@@ -54,7 +54,6 @@ function chatController(){
   // Keep uncertain intents in memory. A second click asks for the result, never resubmits.
   async function write(intent,method,params,lookup=true){
     const sending=method==='messages.send'||method==='messages.steer';
-    const status=sending?'messages.status':'sessions.create.status';
     let reply;
     if(!intent.query){
       intent.query={idempotency_key:requestId(),expires_at_ms:Date.now()+120000};
@@ -67,8 +66,12 @@ function chatController(){
         }
       }
     }
-    if(!reply || reply.status==='unknown'){
-      if(!lookup)throw 'unknown';
+    if(!lookup&&(!reply||reply.status==='unknown'))throw 'unknown';
+    return receipt(intent,sending,reply);
+  }
+  async function receipt(intent,sending,reply){
+    if(!reply||reply.status==='unknown'){
+      const status=sending?'messages.status':'sessions.create.status';
       try{reply=await call(status,intent.query)}
       catch{throw 'unknown'}
     }
@@ -171,7 +174,6 @@ function chatController(){
   dialog.addEventListener('cancel',e=>{if($('#cancel').disabled)e.preventDefault()});
   function renderChoices(records,selected){
     target.replaceChildren();
-    if(canCreate || creation.query)target.add(new Option(creation.query?'查询上次新建结果':'新建 Codex 会话',''));
     for(const item of records.values()){
       const status=labels[item.state]||'未知';
       const mode=item.can_send_message?'':' · 只读';
@@ -181,6 +183,10 @@ function chatController(){
       option.dataset.title=title;
       if(!item.can_send_message)option.dataset.readOnly='true';
       target.add(option);
+    }
+    if(canCreate||creation.query){
+      target.add(new Option(creation.query?'查询上次新建结果':'新建 Codex 会话',''));
+      if(selected===undefined)selected='';
     }
     // Never select a neighbour or 'create' when another device retires the selection.
     if(selected===null)target.selectedIndex=-1;
@@ -217,7 +223,8 @@ function chatController(){
       const records=await list();
       if(!currentDialog())return;
       canCreate=caps.can_create_session;
-      renderChoices(records,browse===true?records.keys().next().value:browse||undefined);
+      renderChoices(records,browse===true?(records.keys().next().value??null):browse||undefined);
+      if(browse===true&&!records.size&&canCreate)$('#hint').textContent='暂无可继续的会话。可在列表中选择新建聊天。';
     }catch(code){
       if(!currentDialog())return;
       if($('#rePair').hidden)$('#station').textContent='读取配对信息失败';
@@ -288,6 +295,10 @@ function chatController(){
     const more=add(history,'button','','加载更早的消息');
     more.hidden=true;
     const body=add(history,'div','messages');
+    const recovery=add(container,'div','historyRecovery');
+    recovery.hidden=true;
+    const problem=add(recovery,'span');
+    const retry=add(recovery,'button','','重试加载正文');
     const composer=add(container,'div','composer');
     const queue=add(composer,'div','chatQueue');
     queue.setAttribute('aria-live','polite');
@@ -298,7 +309,32 @@ function chatController(){
     const hint=add(row,'span');
     const button=add(row,'button','primary');
     const arrow=icon('up');
-    const intent={};
+    const intent={}, unconfirmed=new Map();
+    async function lookupVoice(speech){
+      if(unconfirmed.get(speech.take)!==speech)return;
+      const query=speech.query;
+      if(!query||busy||held||pairing||!v.open)return;
+      const version=generation;
+      busy=true;
+      controls();
+      try{
+        const info=await call('info',{},3000);
+        if(!active(version)||!info.paired||!matches(session,info)||pairing||query!==speech.query)return;
+        await receipt(speech,true);
+        if(!active(version))return;
+        v.error.hidden=true;
+        notice(speech.label);
+        sync(true);
+      }catch(code){
+        if(active(version))notice(explain(code));
+      }finally{
+        if(!speech.query)unconfirmed.delete(speech.take);
+        busy=false;
+        drawQueue();
+        controls();
+        renderVoice();
+      }
+    }
     const session_id=session.thread;
     const pending=[];
     let mode='', turn='', readOnly=false, busy=false, status='正在连接', updated, cursor;
@@ -313,6 +349,9 @@ function chatController(){
       if(!busy&&!intent.query&&!pending.length&&!input.value)return removePane(v);
       offline('not_found');
       v.agentPhase='closed';
+      recentParts.clear();
+      earlierParts.clear();
+      recovery.hidden=true;
       v.phase=labels.closed;
       drawQueue();
       session.wait=false;
@@ -342,6 +381,12 @@ function chatController(){
     }
     function drawQueue(){
       queue.replaceChildren();
+      if(v.agentPhase!=='closed')for(const speech of unconfirmed.values()){
+        const line=add(queue,'div','row');
+        add(line,'span','','语音未确认');
+        add(line,'span','ellipsis',new Date(speech.startedAt).toLocaleTimeString());
+        add(line,'button','','查询语音结果').onclick=()=>lookupVoice(speech);
+      }
       for(const entry of pending){
         const line=add(queue,'div','row');
         add(line,'span','',entry.state);
@@ -402,7 +447,7 @@ function chatController(){
     function voiceTarget(){
       return v.open&&!pairing&&target?.generation===generation ? target : null;
     }
-    async function send(text,{spoken=false,entry}={}){
+    async function send(text,{spoken,entry}={}){
       if(!validLength(text))return 'draft';
       if(!spoken&&!entry)staleDraft=false;
       const expected=entry?'':turn;
@@ -419,7 +464,7 @@ function chatController(){
       renderVoice();
       try{
         // Voice, keyboard and each queued message own separate receipts.
-        await write(spoken?{}:entry||intent,expected?'messages.steer':'messages.send',params,!spoken);
+        await write(spoken||entry||intent,expected?'messages.steer':'messages.send',params,!spoken);
         if(entry){
           pending.shift();
           started={revision:entry.revision};
@@ -430,6 +475,10 @@ function chatController(){
         sync(true);
         return 'sent';
       }catch(code){
+        if(spoken?.query){
+          unconfirmed.set(spoken.take,spoken);
+          drawQueue();
+        }
         if(entry){
           entry.state=entry.query?'未确认':'已暂停';
           drawQueue();
@@ -437,22 +486,40 @@ function chatController(){
         if(!spoken&&!entry)staleDraft=!!expected&&code==='busy';
         v.error.hidden=false;
         v.error.textContent=expected&&code==='busy'?'当前轮已改变或正在等待处理，请核对后再发送。':
-          spoken&&code==='unknown'?'语音发送未确认，请先核对会话。':explain(code);
+          spoken&&code==='unknown'?'语音发送未确认，可查询结果。':explain(code);
         return code==='unknown'?'unconfirmed':'draft';
       }finally{busy=false;controls();renderVoice()}
     }
     button.onclick=()=>{if(!button.disabled&&!pairing)send(input.value)};
-    let messages=[], lastPage='', loading;
+    let messages=[], lastPage='', loading, failedOlder=false;
+    const recentParts=new Map(), earlierParts=new Map();
+    const active=version=>version===generation&&views.get(session.id)===v&&v.agentPhase!=='closed';
     async function load(older=false){
-      if(loading)await loading;
-      if(older&&!cursor)return;
-      loading=loadPage(older);
-      try{await loading}finally{loading=null}
-    }
-    async function loadPage(older){
       const version=generation;
-      const page=await call('history.page',{session_id,limit:30,cursor:older?cursor:undefined});
-      if(version!==generation)return;
+      while(loading)await loading;
+      if(!active(version)||(older&&!cursor))return;
+      retry.disabled=true;
+      loading=loadPage(older,version).catch(code=>{
+        if(!active(version))return;
+        failedOlder=older;
+        problem.textContent=code==='old_station'?'工作站只返回了部分正文，请更新工作站后重试。':'正文尚未加载完整。';
+        recovery.hidden=false;
+        retry.onclick=()=>load(older);
+      });
+      try{await loading}finally{loading=null;retry.disabled=false}
+    }
+    async function loadPage(older,version){
+      const page=await readHistory(async cursor=>{
+        if(!active(version))throw 'cancelled';
+        const response=await call('history.page',{session_id,limit:30,cursor});
+        if(!active(version))throw 'cancelled';
+        return response;
+      },older?cursor:undefined,older?earlierParts:recentParts);
+      if(!active(version))return;
+      if(older||!failedOlder){
+        recovery.hidden=true;
+        failedOlder=false;
+      }
       const signature=JSON.stringify(page);
       if(!older && signature===lastPage)return;
       if(older){
@@ -465,6 +532,11 @@ function chatController(){
           messages=page.items.concat(messages.slice(overlap+1));
         }else{
           messages=page.items;
+          if(cursor!==page.next_cursor){
+            earlierParts.clear();
+            if(failedOlder)recovery.hidden=true;
+            failedOlder=false;
+          }
           cursor=page.next_cursor;
         }
       }
@@ -481,7 +553,6 @@ function chatController(){
     more.onclick=async()=>{
       more.disabled=true;
       try{await load(true)}
-      catch(code){notice(explain(code))}
       finally{more.disabled=false}
     };
     function offline(code){
@@ -496,7 +567,12 @@ function chatController(){
         lastPage='';
         cursor=null;
         more.hidden=true;
+        recovery.hidden=true;
+        failedOlder=false;
+        recentParts.clear();
+        earlierParts.clear();
         delete intent.query;
+        unconfirmed.clear();
         staleDraft=false;
         v.error.hidden=true;
         pending.length=0;
@@ -504,7 +580,7 @@ function chatController(){
       }else pauseQueue();
       mode=turn='';
       v.open=false;
-      v.agentPhase=v.outcomeAt=undefined;
+      v.agentPhase=undefined;
       v.pending=false;
       v.phase='已断开';
       status=explain(code);
@@ -523,10 +599,9 @@ function chatController(){
       if(readOnly||item.state==='closed')pauseQueue();
       if(mode!=='idle'||started?.revision!==item.updated_at_ms)started=null;
       v.phase=labels[item.state]||'未知';
-      if(item.state!=='idle'||v.outcomeAt!==item.updated_at_ms||!v.outcomeAt){
-        v.agentPhase=item.state;
-        v.outcomeAt=undefined;
-      }
+      const result=item.last_turn;
+      v.agentPhase=item.state==='idle'&&result?.id&&['done','error','interrupted'].includes(result.outcome)
+        ? result.outcome : item.state;
       v.revision=item.updated_at_ms;
       v.titleRetry=0;
       v.remoteTitle=cleanTitle(item.title);
@@ -537,12 +612,12 @@ function chatController(){
       else status=mode==='idle'?'Enter 发送 · Shift + Enter 换行':activity||'当前会话只读';
       controls();
       if(!v.el.hidden && (force||!v.open||updated!==item.updated_at_ms)){
-        try{
-          await load();
-          if(version!==generation||current!==item)return;
-          updated=item.updated_at_ms;
-          if(!staleDraft)v.error.hidden=true;
-        }catch(code){return offline(code)}
+        await load();
+        if(version!==generation||current!==item)return;
+        if(failedOlder&&!v.open)await load(true);
+        if(version!==generation||current!==item)return;
+        if(recovery.hidden)updated=item.updated_at_ms;
+        if(!staleDraft)v.error.hidden=true;
       }
       v.open=true;
       // A refresh after acceptance can still show the idle snapshot before this start.
@@ -550,7 +625,7 @@ function chatController(){
       if(next?.state==='排队中'&&mode==='idle'&&!started&&!busy&&!intent.query&&
          !pairing&&!held&&!queued&&views.get(session.id)===v)send(next.text,{entry:next});
     }
-    async function sendVoice(text){
+    async function sendVoice(text,take,startedAt){
       const destination=voiceTarget();
       if(!destination)return 'draft';
       try{
@@ -558,42 +633,9 @@ function chatController(){
         if(!info.paired||!matches(session,info)||views.get(session.id)!==v||
            voiceTarget()!==destination)return 'draft';
       }catch{return 'draft'}
-      return send(text,{spoken:true});
+      return send(text,{spoken:{take,startedAt,label:destination.turn?'已追加本轮':'已开始新一轮'}});
     }
     return {input,history,resize,update,offline,retire,hold,current:()=>current,pauseQueue,sending:()=>busy,voiceTarget,sendVoice};
-  }
-  // sessions.list folds both success and failure into idle. An optional SSH
-  // lookup must match the same thread AND revision, and never block chat.
-  let lookingUp=false, lookupQueued=false, retryAfter=0;
-  async function checkOutcomes(){
-    if(lookingUp){lookupQueued=true;return}
-    if(Date.now()<retryAfter)return;
-    const idle=[...views.values()].filter(v=>v.chat&&v.open&&v.agentPhase==='idle'&&
-      Number.isSafeInteger(v.revision)&&v.revision>0&&v.outcomeAt!==v.revision);
-    if(!idle.length)return;
-    const revisions=Object.fromEntries(idle.map(v=>[v.session.thread,v.revision]));
-    const version=generation;
-    lookingUp=true;
-    try{
-      const results=await desktop.chatOutcomes(revisions).catch(()=>null);
-      if(version!==generation)return;
-      if(!results){retryAfter=Date.now()+60000;return}
-      let changed=false;
-      for(const v of idle){
-        const {id,thread}=v.session;
-        if(views.get(id)!==v||!v.open||v.agentPhase!=='idle'||v.revision!==revisions[thread])continue;
-        v.outcomeAt=v.revision;
-        const phase=results[thread];
-        if(phase==='done'||phase==='error'){
-          v.agentPhase=phase;
-          changed=true;
-        }
-      }
-      if(changed)refresh();
-    }finally{
-      lookingUp=false;
-      if(lookupQueued){lookupQueued=false;checkOutcomes()}
-    }
   }
   async function checkTitles(panes,info,records,version){
     if(!info.device_id||version!==generation)return;
@@ -604,7 +646,8 @@ function chatController(){
     const retry=now+60000;
     for(const v of missing)v.titleRetry=retry;
     const sessions=missing.map(v=>v.session.thread);
-    const names=await desktop.chatTitles({workstation:info.workstation,peer:info.device_id,sessions}).catch(()=>null);
+    const response=await call('sessions.titles',{session_ids:sessions}).catch(()=>null);
+    const names=response?.titles;
     if(!names||version!==generation)return;
     let changed=false;
     for(const v of missing){
@@ -667,7 +710,6 @@ function chatController(){
     finally{
       syncing=false;
       refresh();
-      checkOutcomes();
       if(queued){queued=false;sync(true)}
     }
   }

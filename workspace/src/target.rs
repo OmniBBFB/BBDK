@@ -8,16 +8,6 @@ pub enum Target {
     Local,
     Ssh(Remote),
     Codex(Remote),
-    ScreenShell {
-        #[serde(flatten)]
-        remote: Remote,
-        session: String,
-    },
-    ScreenCodex {
-        #[serde(flatten)]
-        remote: Remote,
-        session: String,
-    },
 }
 
 #[derive(Deserialize)]
@@ -129,17 +119,6 @@ pub fn command(target: &Target) -> Result<CommandBuilder, String> {
         Target::Codex(remote) => remote.connect(Some(
             r#"exec "$SHELL" -lc 'exec codex "$@"' codex -c 'tui.terminal_title=["status","thread-title"]'"#,
         ))?,
-        Target::ScreenShell { remote, session } | Target::ScreenCodex { remote, session } => {
-            if !session_id(session) {
-                return Err("无效的 Screen 会话标识".into());
-            }
-            let run = if matches!(target, Target::ScreenCodex { .. }) {
-                r#"codex -c 'tui.terminal_title=["status","thread-title"]'"#
-            } else {
-                r#""$SHELL" -l"#
-            };
-            remote.connect(Some(&format!(r#"exec env LC_ALL=C.UTF-8 screen -U -d -R -S ws-{session} -T screen-256color env LC_ALL="${{LC_ALL-}}" {run}"#)))?
-        }
     };
     if let Some(home) = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         cmd.cwd(home);
@@ -188,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_directory_is_literal_and_screen_is_opt_in() {
+    fn remote_directory_is_literal() {
         let args = argv(json!({"kind":"codex","host":"work","cwd":"~/a b'$(pwd)"})).unwrap();
         let last = args.last().unwrap();
         assert_eq!(
@@ -196,19 +175,13 @@ mod tests {
             r#"cd -- "$HOME"/'a b'\''$(pwd)' && exec "$SHELL" -lc 'exec codex "$@"' codex -c 'tui.terminal_title=["status","thread-title"]'"#
         );
         assert!(argv(json!({"kind":"ssh","host":"work","cwd":"abc\ndef"})).is_err());
+    }
+
+    #[test]
+    fn reject_removed_targets() {
         for kind in ["screen-shell", "screen-codex"] {
-            let args = argv(json!({"kind":kind,"host":"work","session":"0a0123456789"})).unwrap();
-            assert!(args
-                .last()
-                .unwrap()
-                .contains("LC_ALL=C.UTF-8 screen -U -d -R -S ws-0a0123456789 "));
-            assert_eq!(
-                args.last()
-                    .unwrap()
-                    .contains(r#"tui.terminal_title=["status","thread-title"]"#),
-                kind == "screen-codex"
-            );
-            assert!(argv(json!({"kind":kind,"host":"work","session":"a;exit"})).is_err());
+            let request = json!({"kind":kind,"host":"work","session":"0a0123456789"});
+            assert!(serde_json::from_value::<Target>(request).is_err());
         }
     }
 }

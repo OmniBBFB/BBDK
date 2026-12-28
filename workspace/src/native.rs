@@ -243,7 +243,6 @@ fn kitty_command(path: &Path, tag: &str, target: &Target) -> Result<Command, Str
         Target::Ssh(_) | Target::Codex(_) => {
             cmd.args(target::command(target)?.get_argv());
         }
-        _ => return Err("内嵌 Kitty 仅支持本地终端、SSH 和远程 Codex".into()),
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -313,7 +312,10 @@ fn run(app: AppHandle, path: PathBuf, mut display: Display, rx: mpsc::Receiver<R
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if display.events(&mut panes, |msg| publish(&app, msg)).is_err() {
+        if display
+            .events(&mut panes, |msg| publish(&app, msg))
+            .is_err()
+        {
             for id in panes.keys() {
                 publish(
                     &app,
@@ -384,8 +386,5 @@ mod tests {
             assert_eq!(argv[prefix.len()], "/usr/bin/ssh");
             assert!(command(json!({"kind":kind,"host":"-oProxyCommand=bad"})).is_err());
         }
-        assert!(
-            command(json!({"kind":"screen-codex","host":"work","session":"0123456789ab"})).is_err()
-        );
     }
 }

@@ -196,7 +196,7 @@ button:disabled{opacity:.6;cursor:default}
 .markdown :is(th,td):last-child{padding-right:0}
 .markdown button[data-link]{display:inline;padding:0;font:inherit;white-space:normal;color:#a3cffa;text-decoration:underline;text-underline-offset:3px}
 .markdown button[data-link]:hover{color:white}
-.history small{display:block;margin-top:6px;color:var(--amber)}
+.historyRecovery:not([hidden]){display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;color:var(--amber);font-size:13px;padding:6px var(--gutter)}
 .history .empty{padding:16px;text-align:center;color:var(--muted)}
 .composer{margin:4px var(--gutter) 16px;border:1px solid #414442;border-radius:22px;background:#212322;padding:12px 12px 10px 16px}
 .chatQueue:not(:empty){max-height:14vh;overflow:auto;margin-bottom:8px;border-bottom:1px solid #414442;padding-bottom:6px}

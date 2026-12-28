@@ -118,6 +118,9 @@ fn validate(msg: &Value) -> Result<Kind, String> {
     {
         return Err("无效的 WSL 请求".into());
     }
+    if op == "open" && !matches!(msg["kind"].as_str(), Some("local" | "native")) {
+        return Err("未知的 WSL 会话类型".into());
+    }
     if op == "voiceReply" {
         let take = msg["take"].as_str().unwrap_or_default();
         let valid = match msg["kind"].as_str() {
@@ -376,10 +379,16 @@ mod tests {
     #[test]
     fn only_known_routes_pass() {
         let id = "0123456789ab";
-        assert!(matches!(
-            validate(&json!({"id":id,"op":"open"})),
-            Ok(Kind::Wsl)
-        ));
+        for kind in ["local", "native"] {
+            assert!(matches!(
+                validate(&json!({"id":id,"op":"open","kind":kind})),
+                Ok(Kind::Wsl)
+            ));
+        }
+        assert!(validate(&json!({"id":id,"op":"open"})).is_err());
+        for kind in ["codex", "shell"] {
+            assert!(validate(&json!({"id":id,"op":"open","kind":kind})).is_err());
+        }
         assert!(validate(&json!({"id":id,"op":"remote","params":{},"method":"info"})).is_err());
         assert!(validate(&json!({"id":id,"op":"spawn"})).is_err());
         assert!(matches!(

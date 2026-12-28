@@ -55,19 +55,18 @@ async function verifyNative(browser,platform,renderer,name) {
       assert(!await page.isVisible('#advanced'));
     }
     await page.click('[data-mode=ssh]');
-    await page.click('#advanced summary');
-    await page.selectOption('#kind','screen-shell');
-    assert(!await page.isVisible('#renderer'));
+    assert(await page.isHidden('#advanced'));
+    assert(await page.isVisible('#renderer'));
     await page.click('#back');
     await page.click('#goals [data-goal=codex]');
     await page.selectOption('#renderer',renderer);
-    await page.click('#advanced summary');
-    for(const kind of platform==='Win32'?['managed','screen-codex']:['screen-codex']){
-      await page.selectOption('#kind',kind);
+    if(platform==='Win32'){
+      await page.click('#advanced summary');
+      await page.selectOption('#kind','managed');
       assert(!await page.isVisible('#renderer'));
       assert.match(await page.innerText('#hint'),/内置终端/);
+      await page.selectOption('#kind','codex');
     }
-    await page.selectOption('#kind','codex');
     assert.equal(await page.inputValue('#renderer'),renderer);
     await page.click('[data-mode=gui]');
     assert(!await page.isVisible('#renderer'));
@@ -185,28 +184,24 @@ async function verifyNative(browser,platform,renderer,name) {
     assert(!await page.locator('article.current .renderer').count());
     await page.evaluate(()=>delete window.nativeError);
     await page.setViewportSize({width:700,height:460});
-    for(const kind of platform==='Win32'?['wsl','managed','screen-codex','screen-shell']:['screen-codex','screen-shell']){
-      await create(['wsl','screen-shell'].includes(kind)?'terminal':'codex');
+    for(const kind of platform==='Win32'?['wsl','managed']:[]){
+      await create(kind==='wsl'?'terminal':'codex');
       assert.equal(await page.inputValue('#renderer'),renderer);
       if(kind==='wsl')await page.click('[data-mode=wsl]');
       else{
-        if(kind==='screen-shell')await page.click('[data-mode=ssh]');
         await page.click('#advanced summary');
         assert(await page.locator('#launcher').evaluate(el=>el.scrollHeight<=el.clientHeight));
         await page.selectOption('#kind',kind);
         await page.click('#advanced summary');
-        assert.match(await page.innerText('#advanced summary'),kind==='managed'?/托管与语音输入/:/断线后保持运行/);
+        assert.match(await page.innerText('#advanced summary'),/托管与语音输入/);
       }
       assert(await page.isHidden('#renderer'));
       assert(await page.locator('#launcher').evaluate(el=>el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth));
       const before=(await native()).length;
       await page.click('#submit');
       assert.equal((await native()).length,before);
-      if(platform==='Win32'){
-        const mapped={wsl:'local',managed:'native','screen-codex':'codex','screen-shell':'shell'};
-        const {message}=(await commands('helper_send')).filter(c=>c.message.op==='open').at(-1);
-        assert.equal(message.kind,mapped[kind]);
-      }else assert.equal((await commands('open_pty')).at(-1).target.kind,kind);
+      const {message}=(await commands('helper_send')).filter(c=>c.message.op==='open').at(-1);
+      assert.equal(message.kind,kind==='wsl'?'local':'native');
     }
     await page.click('#settings');
     await page.click('#submit');

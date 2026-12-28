@@ -3,16 +3,70 @@ const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 
+const app=pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname,'../app/index.html'))).href;
+
+async function verifyLegacy(browser, version, platform) {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(3500);
+  await page.addInitScript(require('./tauri.cjs'),platform);
+  await page.addInitScript(version=>{
+    if(localStorage.getItem('workspace-v3'))return;
+    const kinds=version===3?['screen-codex','screen-shell','codex']:['codex','shell'];
+    const sessions=kinds.map((kind,i)=>({
+      id:String(i+1).padStart(12,'0'),kind,name:'项目 '+i,host:'user@work',cwd:'~/repo '+i
+    }));
+    const active=sessions[0].id;
+    localStorage.setItem('workspace-v'+version,JSON.stringify({sessions,active,visible:[active],layout:1}));
+  },version);
+  await page.goto(app);
+  const opened=()=>page.evaluate(()=>calls.filter(m=>m.op==='open_pty'||m.op==='native_open'||m.message?.op==='open'));
+  const bar=title=>page.locator('article.current button[title="'+title+'"]');
+  assert.deepEqual(await opened(),[]);
+  assert.match(await page.innerText('article.current .error'),/无法恢复原进程/);
+  await bar('新建普通 SSH 连接').click();
+  await page.click('#question button[type=button]');
+  assert.deepEqual(await opened(),[]);
+  await page.reload();
+  assert.deepEqual(await opened(),[]);
+  const kinds=version===3?['codex','ssh','codex']:['codex','ssh'];
+  for(const [i,kind] of kinds.entries()){
+    await page.locator('nav button').filter({hasText:'项目 '+i}).click();
+    assert.equal((await opened()).length,i);
+    if(i===2){
+      await bar('重新连接').click();
+    }else{
+      await bar('新建普通 SSH 连接').click();
+      assert.match(await page.innerText('#question p'),/user@work.*~\/repo/);
+      assert.equal((await opened()).length,i);
+      await page.click('#question .primary');
+    }
+    await page.waitForFunction(count=>calls.filter(m=>m.op==='open_pty').length===count,i+1);
+    const launches=await opened();
+    assert.equal(launches.length,i+1);
+    assert.equal(launches[i].op,'open_pty');
+    assert.deepEqual(launches[i].target,{kind,host:'user@work',cwd:'~/repo '+i});
+  }
+  await page.reload();
+  assert.deepEqual(await opened(),[]);
+  assert.equal(await page.locator('article button[title="新建普通 SSH 连接"]').count(),0);
+  await page.close();
+  console.log('PASS',platform,'v'+version,'disconnected legacy panes require explicit new SSH');
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
+    await verifyLegacy(browser,1,'Win32');
+    await verifyLegacy(browser,2,'Win32');
+    await verifyLegacy(browser,3,'Win32');
+    await verifyLegacy(browser,3,'Linux x86_64');
     for (const platform of ['MacIntel','Linux x86_64','Win32']) {
       const page = await browser.newPage({ viewport: { width: 1140, height: 740 } });
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       page.setDefaultTimeout(3500);
       await page.addInitScript(require('./tauri.cjs'), platform);
-      await page.goto(pathToFileURL(path.resolve(process.argv[2] || path.join(__dirname,'../app/index.html'))).href);
+      await page.goto(app);
       const commands = op => page.evaluate(name => calls.filter(m => m.op === name), op);
       const opened = () => commands('open_pty');
       const writes = () => commands('input_pty');
@@ -85,7 +139,7 @@ const path = require('node:path');
       await split.dblclick();
       assert.equal(await split.getAttribute('aria-valuenow'),'50');
       await page.click('#new');
-      assert.deepEqual(await page.locator('#goals strong').allTextContents(),['Codex 会话','普通终端']);
+      assert.deepEqual(await page.locator('#goals strong:visible').allTextContents(),['Codex 会话','普通终端']);
       assert(await page.isHidden('#submit'));
       assert(await page.isHidden('#host'));
       assert(await page.isHidden('#modes'));
@@ -95,9 +149,9 @@ const path = require('node:path');
       assert(await page.isHidden('#advanced'));
       await page.click('[data-mode=ssh]');
       assert(await page.isHidden('#kind'));
-      await page.click('#advanced summary');
+      assert(await page.isHidden('#advanced'));
       const options=()=>page.locator('#kind option').evaluateAll(list=>list.map(o=>o.value));
-      assert.deepEqual(await options(),['ssh','screen-shell']);
+      assert.deepEqual(await options(),['ssh']);
       await page.fill('#host','user@host');
       await page.fill('#cwd','~/work tree');
       await page.click('#submit');
@@ -108,9 +162,9 @@ const path = require('node:path');
       await page.click('#new');
       await page.locator('#goals [data-goal=codex]').press('Space');
       assert(await page.isHidden('#kind'));
-      assert(await page.isVisible('#advanced'));
+      assert.equal(await page.isVisible('#advanced'),platform==='Win32');
       assert.ok(await page.getByRole('button',{name:'TUI 终端',pressed:true}).isVisible());
-      assert.deepEqual(await options(),platform==='Win32'?['codex','managed','screen-codex']:['codex','screen-codex']);
+      assert.deepEqual(await options(),platform==='Win32'?['codex','managed']:['codex']);
       assert.match(await page.innerText('#modeHint'),/在终端中输入/);
       assert.equal(await page.inputValue('#kind'),'codex');
       await page.click('#submit');
@@ -135,19 +189,7 @@ const path = require('node:path');
       assert.deepEqual(await commands('helper_send'),[]);
       await page.click('#new');
       await page.click('#goals [data-goal=codex]');
-      await page.click('#advanced summary');
-      await page.selectOption('#kind','screen-codex');
       await page.click('#submit');
-      if(platform==='Win32'){
-        const [{message}]=await commands('helper_send');
-        assert.equal(message.op,'open');
-        assert.equal(message.kind,'codex');
-        assert.match(message.id,/^[a-f0-9]{12}$/);
-      }else{
-        const {target}=(await opened()).at(-1);
-        assert.equal(target.kind,'screen-codex');
-        assert.match(target.session,/^[a-f0-9]{12}$/);
-      }
       await page.reload();
       assert.deepEqual(await opened(),[]);
       assert.deepEqual(await commands('helper_send'),[]);
@@ -166,7 +208,7 @@ const path = require('node:path');
       }
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log('PASS',platform,'PTY, resize, Unicode, clipboard, split, SSH, Codex, Screen and explicit reconnect');
+      console.log('PASS',platform,'PTY, resize, Unicode, clipboard, split, SSH, Codex and explicit reconnect');
     }
   } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exitCode=1; });

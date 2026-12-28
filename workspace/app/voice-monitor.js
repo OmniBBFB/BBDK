@@ -17,7 +17,7 @@ function createVoiceMonitor(phases) {
   let thread,metrics,phase,connected,timer,generation=0;
   const samples=[];
   const choice=$('#monitorChoice'), apply=$('#monitorApply'), result=$('#monitorResult');
-  const models={small:'Whisper small','large-v3-turbo':'Whisper Large V3 Turbo'};
+  const models=Object.fromEntries([...choice.options].filter(o=>o.value).map(o=>[o.value,o.text]));
   const needsApproval=()=>phase==='draft'||phase==='unconfirmed';
   let startedAt,pending=false;
 

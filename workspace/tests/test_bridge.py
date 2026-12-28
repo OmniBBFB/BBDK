@@ -23,8 +23,6 @@ class BridgeRoutingTest(unittest.TestCase):
             with self.subTest(follow=follow):
                 cmd = bridge.command(self.view, self.sockets, profile)
                 self.assertTrue(cmd[-1].endswith("agent-done codex"))
-                screen = bridge.command(dict(self.view, kind="codex"), self.sockets, profile)
-                self.assertIn("screen -U", screen[-1])
 
     def test_voice_forwarding_and_control_path_depend_only_on_host(self):
         other_view = dict(self.view, id="000000000002")
@@ -62,14 +60,15 @@ class BridgeRoutingTest(unittest.TestCase):
                                 check=True, timeout=5)
         self.assertEqual(json.loads(result.stdout)["op"], "voiceError")
 
-    def test_screen_compatibility_quotes_project_directory(self):
-        cmd = bridge.command(dict(self.view, kind="codex"), self.sockets)
-        self.assertIn("screen -U -d -R -S ws-" + self.view["id"], cmd[-1])
+    def test_native_quotes_project_directory(self):
+        cmd = bridge.command(self.view, self.sockets)
         self.assertIn('cd -- "$HOME"/\'some project\'', cmd[-1])
         self.assertNotIn("-R", cmd)
-        self.assertIn('tui.terminal_title=["status","thread-title"]', cmd[-1])
-        shell = bridge.command(dict(self.view, kind="shell"), self.sockets)
-        self.assertNotIn("terminal_title", shell[-1])
+
+    def test_reject_removed_session_kinds(self):
+        for kind in ("codex", "shell"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                bridge.command(dict(self.view, kind=kind), self.sockets)
 
     def test_invalid_ssh_target_and_multiline_directory_are_rejected(self):
         for change in (dict(host=""), dict(host="-x"), dict(cwd="one\ntwo")):

@@ -34,7 +34,7 @@ function add(parent,tag,cls,text) {
   parent.append(el);
   return el;
 }
-function addMessage(parent,{role,text,truncated}) {
+function addMessage(parent,{role,text}) {
   const assistant=role==='assistant';
   const message=add(parent,'div',assistant?'assistant':'user');
   message.setAttribute('role','group');
@@ -50,7 +50,6 @@ function addMessage(parent,{role,text,truncated}) {
     }
     message.append(content);
   }else message.textContent=text;
-  if(truncated)add(message,'small','','此条消息已截断');
 }
 function addCodeHeader(pre){
   const code=pre.querySelector('code');
@@ -85,11 +84,9 @@ const sessions=data.sessions, views=new Map();
 const grid=$('#grid'), dialog=$('dialog'), handle=$('#handle');
 const save=()=>localStorage.setItem(key,JSON.stringify(data));
 const byId=id=>sessions.find(s=>s.id===id);
-const types={chat:'聊天',local:'本地终端',ssh:'SSH',codex:'Codex',managed:'托管 Codex',wsl:'WSL','screen-shell':'Screen','screen-codex':'Screen Codex'};
-if(!saved && oldStorage){
-  const legacy={native:'managed',codex:'screen-codex',shell:'screen-shell',local:'wsl'};
-  for(const s of sessions) s.kind=legacy[s.kind]||s.kind;
-}
+const types={chat:'聊天',local:'本地终端',ssh:'SSH',codex:'Codex',managed:'托管 Codex',wsl:'WSL'};
+// Only v1/v2 used 'codex' for a persistent terminal. A v3 'codex' is ordinary SSH.
+const legacyKinds=!saved&&oldStorage?{native:'managed',local:'wsl',codex:'screen-codex',shell:'screen-shell'}:null;
 function automaticName(s) {
   const folder=s.cwd?.split('/').filter(Boolean).at(-1);
   const suffix=s.kind==='chat'?s.thread?.slice(-6):folder==='~'?'':folder;
@@ -115,6 +112,15 @@ async function rename(s) {
   refresh();
 }
 for(const s of sessions){
+  if(legacyKinds)s.kind=legacyKinds[s.kind]||s.kind;
+  if(s.kind==='screen-codex'||s.kind==='screen-shell'){
+    s.kind=s.kind==='screen-codex'?'codex':'ssh';
+    s.needsNewConnection=true;
+    if(s.autoName===undefined)s.autoName=!s.name;
+    if(!s.name)s.name=automaticName(s);
+    delete s.resumeThread;
+    delete s.renderer;
+  }
   if(s.autoName===undefined){
     s.autoName=!s.name||new RegExp('^'+types[s.kind]+' [1-9]\\d*$').test(s.name);
     if(s.autoName)s.name=automaticName(s);
@@ -174,7 +180,7 @@ const voicePhases={
   unconfirmed:['发送未确认','请先核对会话',true],
 };
 const monitor=createVoiceMonitor(voicePhases);
-let takeStart, voiceClock;
+let takeStart, voiceClock, voiceDelivery;
 function tickVoice(){
   const elapsed=Math.max(0,Math.floor((Date.now()-takeStart)/1000));
   $('#voiceTimer').textContent=[Math.floor(elapsed/60),elapsed%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -210,7 +216,8 @@ function renderPreview({phase,text,startedAt}){
   const changed=takeStart!==startedAt;
   if(changed || phase!==preview.dataset.phase){
     preview.dataset.phase=phase;
-    $('#voicePhase span').textContent=label;
+    const delivered=phase==='sent'&&voiceDelivery?.startedAt===startedAt;
+    $('#voicePhase span').textContent=delivered?voiceDelivery.label:label;
     $('#voiceHint').textContent=hint;
     clearInterval(voiceClock);
     takeStart=startedAt;
@@ -278,7 +285,11 @@ async function routeVoice({id,thread,take,startedAt,text}){
     // Object identity changes on disconnect, thread switch or device change.
     if(target&&voiceTarget(target.pane)===target){
       if(target.kind==='managed')result=target;
-      else result={kind:await views.get(target.pane).chat.sendVoice(text)};
+      else result={kind:await views.get(target.pane).chat.sendVoice(text,take,startedAt)};
+      if(startedAt===lastStart&&(result.kind==='sent'||result.kind==='managed')){
+        const label=result.kind==='managed'?'已排队':target.turn?'已追加本轮':'已开始新一轮';
+        voiceDelivery={startedAt,label};
+      }
     }
   }
   desktop.send({op:'voiceReply',id,take,...result}).catch(()=>notice('未能确认语音投递，请核对原会话'));
@@ -383,7 +394,7 @@ function terminal(container) {
 async function start(s) {
   const v=views.get(s.id);
   if(v.chat)return chat.sync(true);
-  if(v.connection)return;
+  if(v.connection||s.needsNewConnection)return;
   v.phase='正在连接';
   v.error.hidden=true;
   s.wait=false;
@@ -416,7 +427,7 @@ function exit(s,detail) {
   v.connection=null;
   v.thread=v.agentTarget=null;
   v.remoteTitle='';
-  v.label.title=title(s)+(s.kind.startsWith('screen-')?' · ws-'+s.id:'');
+  v.label.title=title(s);
   v.error.textContent=(detail||'会话已结束')+' · 点击上方 ↻ 重新连接';
   v.error.hidden=false;
   s.wait=true;
@@ -504,6 +515,14 @@ desktop.listen(message=>{
 const available=desktop.nativeAvailable();
 async function reconnectPane(v) {
   const s=v.session;
+  if(s.needsNewConnection){
+    const program=s.kind==='codex'?'Codex 会话':'Shell';
+    const details='将通过本机 SSH 连接 '+s.host+'，在 '+(s.cwd||'~')+' 启动新的 '+program+'。无法恢复原进程。';
+    if(!await ask('新建普通 SSH 连接？',details)||views.get(s.id)!==v)return;
+    delete s.needsNewConnection;
+    v.reconnect.title='重新连接';
+    v.reconnect.setAttribute('aria-label',v.reconnect.title);
+  }
   if(v.native&&(s.renderer!==(await available)||v.launchFailed)){
     const retry=v.launchFailed?'重试 '+v.native:null;
     const choice=await ask('无法使用 '+v.native,'要将此窗格改用 xterm.js 并重新连接吗？',undefined,retry);
@@ -528,12 +547,12 @@ function removePane(v,focus=false) {
 }
 function createView(s) {
   const native=supportsNative(s.kind)&&nativeNames.get(s.renderer);
-  const direct=s.kind==='chat', screen=s.kind.startsWith('screen-');
+  const direct=s.kind==='chat';
   const el=add(grid,'article');
   const bar=add(el,'div','bar');
   const dot=add(bar,'i','dot');
   const label=add(bar,'span','ellipsis');
-  label.title=title(s)+(direct?' · '+s.thread:screen?' · ws-'+s.id:'');
+  label.title=title(s)+(direct?' · '+s.thread:'');
   if(native)add(bar,'span','renderer',native);
   action(bar,'edit','重命名',()=>rename(s));
   async function clipboard(copy) {
@@ -575,12 +594,12 @@ function createView(s) {
     syncWidth();
   }
   const flag=action(bar,'flag','切换待处理标记',()=>{s.wait=!s.wait;refresh()});
-  const reconnect=action(bar,'reconnect',direct?'刷新聊天':'重新连接',()=>reconnectPane(v));
+  const connectLabel=direct?'刷新聊天':s.needsNewConnection?'新建普通 SSH 连接':'重新连接';
+  const reconnect=action(bar,'reconnect',connectLabel,()=>reconnectPane(v));
   const endChat=direct&&add(bar,'button','endChat','结束会话');
   action(bar,'x',direct?'从本机移除':'移除会话',async()=>{
     const warning=direct?'未发送的内容会丢失。'+(v.agentPhase==='closed'?'':'工作站会话仍然保留。'):
-      screen?'远端 Screen 会保留，可通过 screen -r ws-'+s.id+' 恢复。':
-      '连接将断开，正在运行的命令可能中止。';
+      v.connection?'连接将断开，正在运行的命令可能中止。':'仅移除本机窗格。';
     if(!await ask((direct?'从本机移除':'移除')+'「'+displayName(s)+'」？',warning))return;
     removePane(v,true);
   });
@@ -613,7 +632,8 @@ function createView(s) {
   observer.observe(container);
   v.phase='已断开';
   error.hidden=false;
-  error.textContent=s.resumeThread?'点击上方 ↻ 恢复此 Codex 会话。':
+  error.textContent=s.needsNewConnection?'旧窗格已断开，无法恢复原进程。点击上方 ↻ 新建普通 SSH 连接。':
+    s.resumeThread?'点击上方 ↻ 恢复此 Codex 会话。':
     isLocal(s.kind)?'点击上方 ↻ 打开本地终端。':'点击上方 ↻ 重新连接远程终端。';
   if(native)return;
   term=terminal(container);
@@ -626,7 +646,7 @@ function createView(s) {
     if(v.phase==='终端活动中')v.connection?.resize();
     if(data.active===s.id)displaySize();
   });
-  if(s.kind==='codex'||s.kind==='screen-codex'){
+  if(s.kind==='codex'){
     term.onTitleChange(value=>codexTitle(v,value));
   }
   term.onBell(()=>{s.wait=true;refresh()});
@@ -663,7 +683,7 @@ function codexTitle(v,value){
   if(text===v.remoteTitle&&phase===v.agentPhase)return;
   v.agentPhase=phase;
   v.remoteTitle=text;
-  v.label.title=[text,title(s),s.kind==='screen-codex'?'ws-'+s.id:''].filter(Boolean).join(' · ');
+  v.label.title=[text,title(s)].filter(Boolean).join(' · ');
   refresh();
 }
 function displaySize(){
@@ -671,9 +691,12 @@ function displaySize(){
   $('#size').textContent=term?term.cols+' × '+term.rows:'';
 }
 const agentLabels={
-  starting:'启动中',idle:'就绪',running:'运行中',done:'已完成',error:'失败',
+  starting:'启动中',idle:'就绪',running:'运行中',done:'已完成',error:'失败',interrupted:'已中断',
   approval:'待授权',question:'待回答',waiting:'待回应'
 };
+// A shared thread can appear in both chat and a managed terminal.
+// An idle input alone cannot override an explicit outcome or pending work.
+const activityPriority=['idle','done','interrupted','error','starting','running','waiting','question','approval'];
 function showActivity(agents){
   const phases=[...agents.values()];
   const unknown=phases.filter(phase=>!phase).length;
@@ -693,13 +716,13 @@ function refresh() {
   let status='暂无会话', statusTitle=status;
   for(const s of sessions) {
     const v=views.get(s.id);
-    const agent=s.kind==='chat'||s.kind==='managed'||s.kind.endsWith('codex');
+    const agent=s.kind==='chat'||s.kind==='managed'||s.kind==='codex';
     const live=v.chat?v.open&&v.agentPhase!=='closed':v.phase==='终端活动中';
     const key=agent&&live&&((v.chat?s.thread:v.thread)||v);
     if(key){
       const phase=Object.hasOwn(agentLabels,v.agentPhase)?v.agentPhase:undefined;
-      // The chat catalog can report idle for a turn whose managed view knows the result.
-      if(!agents.get(key)||(phase&&s.kind==='managed'))agents.set(key,phase);
+      const previous=agents.get(key);
+      if(!agents.has(key)||activityPriority.indexOf(phase)>activityPriority.indexOf(previous))agents.set(key,phase);
     }
     const group=s.kind==='chat'?'直连 · '+s.workstation:isLocal(s.kind)?types[s.kind]:s.host;
     if(!groups.has(group))groups.set(group,[]);
@@ -892,17 +915,15 @@ async function updateTunnel(action='status'){
   button.onclick=()=>updateTunnel(active?'stop':'start');
   tunnelTimer=setTimeout(()=>updateTunnel(),3000);
 }
-const standard='普通连接（SSH）',screenLabel='断线后保持运行（Screen）';
+const standard='普通连接（SSH）';
 const modes={
   gui:{goal:'codex',hint:'在聊天框中输入，直连工作站上的 Codex。',choices:{chat:'直连聊天'}},
   tui:{goal:'codex',hint:'在终端中输入，使用工作站上的 Codex。',choices:{
-    codex:standard,managed:'托管与语音输入（WSL）','screen-codex':screenLabel
+    codex:standard,managed:'托管与语音输入（WSL）'
   }},
   local:{goal:'terminal',hint:'在本机打开命令行。',choices:{local:'本地终端'}},
   wsl:{goal:'terminal',hint:'使用内置终端打开默认 WSL 发行版。',choices:{wsl:'本地 WSL'}},
-  ssh:{goal:'terminal',hint:'通过 SSH 连接远程主机，在命令行中输入。',choices:{
-    ssh:standard,'screen-shell':screenLabel
-  }}
+  ssh:{goal:'terminal',hint:'通过 SSH 连接远程主机，在命令行中输入。',choices:{ssh:standard}}
 };
 if(!desktop.windows){
   delete modes.tui.choices.managed;
@@ -937,9 +958,7 @@ function renderKind(browse=false){
     ssh:'首次连接时，请在终端中核对主机指纹。',
     codex:'关闭终端会断开连接。'
   };
-  $('#hint').textContent=kind.startsWith('screen-')?
-    '使用内置终端'+(desktop.windows?'和 WSL':'')+'。远端须安装 Screen，断线后可从原窗格重连。':
-    hints[kind]||'';
+  $('#hint').textContent=hints[kind]||'';
 }
 kindSelect.onchange=()=>renderKind();
 for(const button of modeButtons)button.onclick=()=>{
@@ -968,7 +987,16 @@ function show(view,browse=false){
     $('#submit').textContent='保存';
   }
   if(!dialog.open)showModal(dialog);
-  if(choosing)$('#goals button').focus();
+  if(choosing){
+    const paired=!$('#stationChats').hidden;
+    $('#continueChat').hidden=$('#openTui').hidden=!paired;
+    const codex=$('#goals [data-goal=codex]');
+    const title=paired?'新建聊天':'Codex 会话';
+    codex.setAttribute('aria-label',title);
+    codex.querySelector('strong').textContent=title;
+    codex.querySelector('span').textContent=paired?'在工作站上开始新会话':'在聊天框或终端中使用';
+    $('#goals button:not([hidden])').focus();
+  }
   if(creating)$('#modes [aria-pressed=true]').focus();
   if(settings&&desktop.windows){
     $('#tunnel').hidden=false;
@@ -980,10 +1008,11 @@ function show(view,browse=false){
 }
 $('#new').onclick=$('#back').onclick=()=>show('choose');
 for(const button of document.querySelectorAll('[data-goal]')){
-  button.onclick=()=>show(button.dataset.goal==='terminal'?'local':data.preferChat?'gui':'tui');
+  button.onclick=()=>show(button.dataset.goal==='terminal'?'local':$('#stationChats').hidden?'tui':'gui');
 }
 $('#stationChats').hidden=!data.preferChat&&!sessions.some(s=>s.kind==='chat');
-$('#stationChats').onclick=()=>show('gui',true);
+$('#openTui').onclick=()=>show('tui');
+$('#continueChat').onclick=$('#stationChats').onclick=()=>show('gui',true);
 $('#settingsChat').onclick=()=>show('gui');
 $('#settings').onclick=()=>show('settings');
 $('#cancel').onclick=()=>dialog.close();

@@ -20,7 +20,6 @@ const path = require('node:path');
       ];
       localStorage.setItem('workspace-v3',JSON.stringify({sessions,layout:1,visible:[sessions[0].id],active:sessions[0].id}));
       window.item={session_id:'alpha',state:'idle',updated_at_ms:1};
-      window.outcomeReply=()=>new Promise(resolve=>{window.finish=resolve});
       window.respond=m=>{
         if(m.op!=='remote')return;
         const reply=result=>queueMicrotask(()=>emit({op:'remote',id:m.id,result}));
@@ -34,21 +33,19 @@ const path = require('node:path');
     const summary=async(total,running,done)=>{
       assert.deepEqual(await page.locator('#activity strong').allTextContents(),[total,running,done].map(String));
     };
-    const update=(state,updated_at_ms)=>page.evaluate(fields=>{
+    const update=(state,updated_at_ms,outcome)=>page.evaluate(fields=>{
       Object.assign(window.item,fields);
       emit({op:'remoteChanged'});
-    },{state,updated_at_ms});
-    await page.waitForFunction(()=>!!window.finish);
+    },{state,updated_at_ms,last_turn:outcome?{id:'turn-'+updated_at_ms,outcome}:null});
+    await row('聊天').filter({hasText:'就绪'}).waitFor();
     await summary(1,0,0);
-    await update('running',2);
+    await update('running',2,'done');
     await row('聊天').filter({hasText:'运行中'}).waitFor();
-    await page.evaluate(()=>{finish({alpha:'done'});window.outcomeReply=()=>({alpha:'error'})});
     await summary(1,1,0);
-    await update('idle',3);
+    await update('idle',3,'error');
     await row('聊天').filter({hasText:'失败'}).waitFor();
     await summary(1,0,0);
-    await page.evaluate(()=>{window.outcomeReply=()=>({alpha:'done'})});
-    await update('idle',4);
+    await update('idle',4,'done');
     await page.locator('#completed').filter({hasText:'1'}).waitFor();
     await summary(1,0,1);
     assert.equal(await row('聊天').innerText(),'聊天');
@@ -58,8 +55,10 @@ const path = require('node:path');
     await update('waiting',5);
     await row('聊天').filter({hasText:'待回应'}).waitFor();
     await summary(1,0,0);
-    await page.evaluate(()=>{window.outcomeReply=()=>{throw Error('offline')}});
-    await update('idle',6);
+    await update('idle',6,'interrupted');
+    await row('聊天').filter({hasText:'已中断'}).waitFor();
+    await summary(1,0,0);
+    await update('idle',7);
     await row('聊天').filter({hasText:'就绪'}).waitFor();
     await summary(1,0,0);
     const connect=async name=>{
@@ -90,6 +89,6 @@ const path = require('node:path');
     await native('Working | stale');
     await summary(2,0,0);
     assert.deepEqual(errors,[]);
-    console.log('PASS delayed chat results, failures, pending, unavailable status, SSH and native titles');
+    console.log('PASS same-snapshot chat results, failures, pending, unavailable status, SSH and native titles');
   }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
