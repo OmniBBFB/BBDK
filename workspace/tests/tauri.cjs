@@ -18,6 +18,7 @@ module.exports = function install(platform = 'Win32') {
       async invoke(op, {output, ...args} = {}) {
         calls.push({op, ...args});
         switch (op) {
+          case 'has_remote_profile': return !!window.hasRemoteProfile;
           case 'native_available': return sessionStorage.getItem('native');
           case 'native_open':
             if (window.nativeError) throw Error(window.nativeError);

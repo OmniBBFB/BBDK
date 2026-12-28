@@ -277,6 +277,7 @@ fn main() {
         .manage(Clipboard::default())
         .invoke_handler(tauri::generate_handler![
             helpers::helper_send,
+            helpers::has_remote_profile,
             quota::codex_quota,
             #[cfg(windows)]
             helpers::reverse_tunnel,

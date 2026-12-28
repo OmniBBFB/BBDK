@@ -9,7 +9,24 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+// Only the existing Go helper reads the pairing. The host checks for a file
+// so an empty profile never has to launch the helper on startup.
+#[tauri::command]
+pub fn has_remote_profile(app: AppHandle) -> bool {
+    #[cfg(windows)]
+    let profile = app
+        .path()
+        .local_data_dir()
+        .map(|base| base.join("Workspace/remote.dat"));
+    #[cfg(not(windows))]
+    let profile = app
+        .path()
+        .config_dir()
+        .map(|base| base.join("Workspace/remote.json"));
+    profile.is_ok_and(|path| path.is_file())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {

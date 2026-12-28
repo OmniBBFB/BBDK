@@ -713,6 +713,14 @@ function chatController(){
       if(queued){queued=false;sync(true)}
     }
   }
+  // Layouts saved before preferChat may have no chat panes left.
+  // Check locally without creating a key or starting a helper for terminal-only users.
+  async function discoverPairing(){
+    if(!$('#stationChats').hidden||!await desktop.hasRemoteProfile())return;
+    const info=await call('info',{},3000).catch(()=>null);
+    if(info?.paired)$('#stationChats').hidden=false;
+  }
+  discoverPairing();
   setInterval(()=>{if(!document.hidden)sync()},15000);
   return {pane,sync,setup,submit,receive};
 }

@@ -153,10 +153,14 @@ const path = require('node:path');
     assert.deepEqual(await ids(),['lost','other']);
     assert.equal(await page.evaluate(()=>log.filter(m=>m.method==='messages.send').length),0);
     await page.evaluate(()=>localStorage.setItem('workspace-v3',JSON.stringify({
-      sessions:[],visible:[],active:null,layout:1,preferChat:true
+      sessions:[],visible:[],active:null,layout:1
     })));
+    await page.addInitScript(()=>{window.hasRemoteProfile=true});
     await page.reload();
-    await page.click('#stationChats');
+    await page.waitForSelector('#stationChats:visible');
+    assert.deepEqual(await page.evaluate(()=>log.filter(m=>m.op==='remote').map(m=>m.method)),['info']);
+    await page.click('#new');
+    await page.getByRole('button',{name:'继续最近会话'}).click();
     await page.waitForSelector('#chatSession:visible');
     await choose('running');
     await page.fill('#name','暂存名称');
