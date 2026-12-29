@@ -26,12 +26,23 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         reply = '工作站回复 OK'
-        if self.server.release:
+        request_step = False
+        if self.server.release or hasattr(self.server, 'steps'):
             if self.headers.get('Content-Encoding') == 'zstd':
                 body = subprocess.check_output(['zstd', '-dc'], input=body)
-            messages = [item['content'] for item in json.loads(body)['input'] if item.get('role') == 'user']
+            request = json.loads(body)
+            messages = [item['content'] for item in request['input'] if item.get('role') == 'user']
             prompt = json.dumps(messages, ensure_ascii=False)
-            if '排队验证' in prompt:
+            if '检查本轮切换' in prompt and hasattr(self.server, 'steps'):
+                self.server.steps.append(dict(model=request['model'], effort=request['reasoning']['effort']))
+                if len(self.server.steps) == 1:
+                    # Leave the model request in flight until the other device changes this turn.
+                    request_step = True
+                    self.server.first_request.set()
+                    self.server.continue_turn.wait(timeout=20)
+                elif '检查恢复默认' in prompt:
+                    self.server.next_request.set()
+            elif '排队验证' in prompt:
                 reply = '排队消息已执行'
                 if getattr(self.server, 'browser', False):
                     reply += '\n\n```text\n开头' + ('中文' * 48000) + '结尾\n```\n\n[验收](http://127.0.0.1:8766/r/long)'
@@ -56,6 +67,9 @@ class LocalModel(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         item = dict(type='message', id='msg_' + uuid4().hex, role='assistant', status='completed',
                     content=[dict(type='output_text', text=reply)])
+        if request_step:
+            item = dict(type='function_call', id='fc_' + uuid4().hex, name='list_mcp_resources',
+                        call_id='call_' + uuid4().hex, arguments='{}', status='completed')
         response = dict(id='resp_' + uuid4().hex, object='response', status='completed', output=[item])
         for event, fields in [
             ('response.created', dict(response=dict(response, output=[], status='in_progress'))),
@@ -108,6 +122,59 @@ def wait_for_session(client, session, state):
                 return row
         time.sleep(.2)
     raise AssertionError((session, state, rows))
+
+
+def verify_models(client, second, session, model):
+    # Let the relay's per-device frame budget reset after pairing.
+    time.sleep(1.05)
+    query = dict(session_id=session)
+    ready = wait_for_session(client, session, 'idle')
+    assert ready.get('supports_model_settings'), ready
+    settings = rpc(second, 'sessions.model.get', **query)
+    choices = [item['model'] for item in settings['models'] if {'low', 'high'} <= set(item['efforts'])]
+    assert settings['can_set'] and len(choices) >= 2, settings
+    default = dict(model=choices[0], effort='low')
+    temporary = dict(model=choices[1], effort='high')
+    applied = dict(query, status='applied')
+    change = dict(query, scope='session', **default, **intent())
+    assert rpc(second, 'sessions.model.set', **change) == applied
+    actual = rpc(client, 'sessions.model.get', **query)
+    assert default.items() <= actual.items() and not actual.get('turn_override'), actual
+
+    model.first_request = threading.Event()
+    model.continue_turn = threading.Event()
+    model.next_request = threading.Event()
+    model.steps = []
+    try:
+        assert rpc(client, 'messages.send', **query, text='检查本轮切换', **intent())['status'] == 'accepted'
+        assert model.first_request.wait(timeout=5), 'no request for the initial turn'
+        assert model.steps == [default], model.steps
+        running = rpc(second, 'sessions.model.get', **query)
+        assert running['can_set_turn'] and running['turn_id'], running
+        live = dict(query, scope='turn', expected_turn_id=running['turn_id'], **temporary, **intent())
+        assert rpc(second, 'sessions.model.set', **live) == applied
+        assert rpc(second, 'sessions.model.set', **live) == applied
+        current = rpc(client, 'sessions.model.get', **query)
+        assert current['turn_override'] == temporary and default.items() <= current.items(), current
+    finally:
+        model.continue_turn.set()
+    wait_for_session(client, session, 'idle')
+    assert model.steps == [default, temporary], model.steps
+    time.sleep(1.05)
+    try:
+        rpc(second, 'sessions.model.set', **dict(live, **intent()))
+    except RuntimeError as err:
+        assert err.args[1] == 'busy', err
+    else:
+        raise AssertionError('accepted an override for a completed turn')
+    finished = rpc(second, 'sessions.model.get', **query)
+    assert not finished.get('turn_override') and not finished.get('turn_id'), finished
+    assert rpc(second, 'messages.send', **query, text='检查恢复默认', **intent())['status'] == 'accepted'
+    assert model.next_request.wait(timeout=5), 'no request for the following turn'
+    wait_for_session(client, session, 'idle')
+    assert model.steps == [default, temporary, default], model.steps
+    print('PASS two devices, actual requests before and after turn override, stale turn rejected, '
+          'next turn restored', model.steps, flush=True)
 
 
 def verify_close(path, client, second, session, model):
@@ -239,7 +306,7 @@ def verify_voice(stack, path, client, session, model, env, service, agent):
     print('PASS playback before completion, service restart with history, same-turn steer, no replay')
 
 
-def verify(path, binaries, helper, browser, voice):
+def verify(path, binaries, helper, browser, voice, models):
     agent = binaries / 'agent-done'
     relay = binaries / 'agent-done-relay'
     cert = path / 'cert.pem'
@@ -369,6 +436,8 @@ def verify(path, binaries, helper, browser, voice):
             ('assistant', '工作站回复 OK'), ('user', '测试直连')], history
         print('PASS message accepted, client restart, same pairing and assistant/user history')
         assert rpc(second, 'pair', code=invitations[1]['code'])['paired']
+        if models:
+            return verify_models(client, second, session, model)
         verify_close(path, client, second, session, model)
 
 
@@ -378,9 +447,10 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--voice', action='store_true', help='test voice playback and an active AD handover')
     mode.add_argument('--browser', action='store_true', help='drive WebView UI with Chromium')
+    mode.add_argument('--models', action='store_true', help='verify session and mid-turn switches across devices')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='ws-ad-') as directory:
         path = Path(directory)
         helper = path / 'workspace-remote'
         subprocess.run(['go', 'build', '-buildvcs=false', '-o', helper, '.'], cwd=ROOT / 'remote', check=True)
-        verify(path, args.binaries.resolve(), helper, args.browser, args.voice)
+        verify(path, args.binaries.resolve(), helper, args.browser, args.voice, args.models)

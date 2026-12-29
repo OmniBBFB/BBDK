@@ -111,6 +111,15 @@ TUI 和远程终端默认通过本机 SSH 连接。Windows 上使用 TUI 时，�
 
 重启 Workspace 后，左下角每五分钟更新一次指定主机的额度。切换会话不会切换账号。把鼠标移到额度上可查看来源和可用的重置时间。周额度、小时额度和额外点数按账号实际返回的项目显示。查询失败时显示「Codex 额度暂不可用」。移走配置文件即可关闭查询。
 
+### 切换会话模型和思考强度
+
+在 GUI 聊天输入框旁查看当前会话的模型和思考强度。选择模型后，强度列表会按工作站返回的可用选项更新。选好范围后点**应用**，无需发送消息。
+
+- 空闲时修改的是会话默认设置。任务执行中选择**下轮起**，从下一轮开始使用新设置。
+- **仅本轮**从当前任务下一次请求模型时生效。已经发出的请求不受影响。下一轮恢复会话默认设置。若确认前回合已结束，刷新后重新选择。
+
+工作站和客户端都需要支持模型设置。只读设备可以查看设置。中途切换还需要当前会话支持 Codex 的 `step_model_switching`。新版本 Agent Done 会为新接入的会话请求开启此功能，不修改全局配置。旧会话可以等任务结束后再恢复。
+
 ### GUI 聊天与 Markdown
 
 你的消息显示在右侧气泡里。Codex 的回复靠左，正文和输入框对齐。宽窗格默认居中显示。点击窗格标题栏的 **↔ 铺满窗格** 可以展开内容，再点一次即可恢复。Workspace 会记住每个聊天窗格的选择。窄分屏会自动收紧两侧留白。
@@ -284,6 +293,7 @@ npm test --prefix tests
 ```sh
 go -C remote test -race ./...
 python3 tests/verify-remote.py /path/to/agent-done/dist
+python3 tests/verify-remote.py /path/to/agent-done/dist --models
 python3 tests/verify-remote.py /path/to/agent-done/dist --browser
 ```
 

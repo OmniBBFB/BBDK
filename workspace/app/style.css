@@ -203,6 +203,24 @@ button:disabled{opacity:.6;cursor:default}
 .chatQueue .ellipsis{flex:1;min-width:0;color:var(--text);user-select:text}
 .chatQueue .row>span:first-child{white-space:nowrap;color:var(--jade)}
 .chatQueue .row button{padding:3px 5px;font-size:12px}
+.modelPicker{margin-top:7px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.modelFields{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.modelFields select,.modelFields button{margin:0;width:auto;max-width:100%;padding:4px 7px;background:#2d312f;border:1px solid transparent;border-radius:12px;font-size:12px}
+.modelFields select{cursor:pointer;field-sizing:content;max-width:min(100%,220px);text-overflow:ellipsis}
+@container (min-width:310px){
+  .modelFields{flex-wrap:nowrap}
+  .modelFields select[aria-label="模型"]{min-width:0}
+}
+@container (max-width:425px){
+  .modelFields{gap:3px}
+  .modelFields select,.modelFields button{padding:3px 4px}
+}
+.modelFields :is(select,button):not(:disabled):hover{border-color:#68736c}
+.modelFields select:disabled{cursor:default;color:var(--muted)}
+.modelFields button{color:var(--jade);background:#283e34}
+.modelFields button:disabled{background:none;color:var(--muted)}
+.modelNote{color:var(--muted)}
+.modelError{color:var(--amber)}
 .composer:focus-within{border-color:#686c69}
 .composer textarea{display:block;width:100%;min-height:2.7em;max-height:17vh;resize:vertical;outline:none;background:none;color:inherit;font:inherit;line-height:1.45;padding:0;border:0}
 .composer textarea::placeholder{color:#a2a6a4}

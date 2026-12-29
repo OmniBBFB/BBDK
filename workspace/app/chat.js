@@ -278,6 +278,162 @@ function chatController(){
     finally{lock(false);describe()}
   }
 
+  function modelPicker(v,anchor){
+    const session_id=v.session.thread;
+    const box=document.createElement('div');
+    box.className='modelPicker';
+    const fields=add(box,'div','modelFields');
+    function select(label){
+      const el=add(fields,'select');
+      el.setAttribute('aria-label',label);
+      return el;
+    }
+    const scope=select('生效范围'), model=select('模型'), effort=select('思考强度');
+    const apply=add(fields,'button','','应用');
+    apply.setAttribute('aria-label','应用模型设置');
+    const note=add(box,'div','modelNote'), error=add(box,'div','modelError');
+    error.setAttribute('role','status');
+    const temporary=()=>scope.value==='turn';
+    const catalog=id=>settings.models.find(m=>m.model===id);
+    const describe=choice=>(catalog(choice.model)?.display_name||choice.model||'未知模型')+' · '+(choice.effort||'默认');
+    let settings, context, timer, lastRead=0, loading, saving=false, held=false, editing=false;
+
+    function controls(){
+      if(!settings)return;
+      const writable=settings.can_set&&context.writable&&!held&&!saving;
+      const efforts=catalog(model.value)?.efforts||[];
+      const saved=temporary()?settings.turn_override:settings;
+      model.disabled=!writable;
+      effort.disabled=!writable||!efforts.length;
+      scope.disabled=!writable||!settings.can_set_turn;
+      apply.hidden=!settings.can_set||!context.writable;
+      apply.disabled=!writable||!efforts.includes(effort.value)||saved?.model===model.value&&saved.effort===effort.value;
+      apply.textContent=saving?'应用中':'应用';
+      model.title='模型 · '+model.value;
+      effort.title='思考强度 · '+(effort.value||'默认');
+      scope.title=settings.can_set_turn?'选择生效范围':'此会话不支持中途切换';
+      const active=settings.turn_id&&settings.turn_override;
+      const hints=[];
+      if(active)hints.push('仅本轮 '+describe(active));
+      if(temporary()&&!active)hints.push('本轮下次调用生效');
+      if(temporary()||editing)hints.push((settings.turn_id?'下轮起 ':'会话默认 ')+describe(settings));
+      note.textContent=hints.join('  /  ');
+    }
+    function chooseEffort(value){
+      const item=catalog(model.value);
+      const options=item?.efforts||[];
+      const preferred=options.includes(effort.value)?effort.value:item?.default_effort;
+      const selected=value??(options.includes(preferred)?preferred:options[0]);
+      effort.replaceChildren(...options.map(e=>new Option(e,e)));
+      if(!options.includes(selected))effort.add(new Option(selected||'默认',selected||''));
+      effort.value=selected||'';
+      controls();
+    }
+    function chooseScope(){
+      const saved=temporary()&&settings.turn_override||settings;
+      model.value=saved.model;
+      chooseEffort(saved.effort);
+    }
+    model.onchange=()=>{error.textContent='';editing=true;chooseEffort()};
+    effort.onchange=()=>{error.textContent='';editing=true;controls()};
+    scope.onchange=()=>{error.textContent='';if(editing)controls();else chooseScope()};
+
+    function show(next){
+      const keepTurn=temporary()&&next.turn_id&&settings?.turn_id===next.turn_id;
+      settings=next;
+      editing=false;
+      fields.hidden=false;
+      scope.hidden=!next.turn_id;
+      scope.replaceChildren(new Option('下轮起','session'));
+      if(next.turn_id&&next.can_set_turn)scope.add(new Option('仅本轮','turn'));
+      if(keepTurn&&next.can_set_turn)scope.value='turn';
+      model.replaceChildren(...next.models.map(m=>new Option(m.display_name||m.model,m.model)));
+      const unknown=new Set([next.model,next.turn_override?.model]);
+      for(const id of unknown)if(id!==undefined&&!catalog(id))model.add(new Option(id||'未知模型',id));
+      chooseScope();
+    }
+    const valid=token=>token===context&&token.generation===generation&&!pairing&&views.get(v.session.id)===v;
+    async function read(token,feedback){
+      if(!valid(token)||saving)return;
+      if(v.el.hidden)return clear();
+      if(loading){timer=setTimeout(read,400,token);return}
+      const request=loading=call('sessions.model.get',{session_id});
+      lastRead=Date.now();
+      try{
+        const next=await request;
+        if(!valid(token)||request!==loading)return;
+        if(next.session_id!==session_id||!Array.isArray(next.models))throw 'unavailable';
+        if(feedback!==undefined||JSON.stringify(next)!==JSON.stringify(settings)){
+          error.textContent=feedback||'';
+          show(next);
+        }
+      }catch{
+        if(!valid(token)||request!==loading)return;
+        settings=null;
+        fields.hidden=true;
+        note.textContent='';
+        error.textContent='无法读取模型设置，请刷新聊天。';
+      }finally{
+        if(valid(token)&&request===loading){
+          loading=null;
+          if(!box.isConnected)anchor.before(box);
+        }
+      }
+    }
+    function clear(){
+      clearTimeout(timer);
+      context=settings=null;
+      loading=null;
+      box.remove();
+    }
+    function update(item){
+      if(!item.supports_model_settings||v.el.hidden)return clear();
+      // Discard unconfirmed picker edits when the visible turn or station changes.
+      const key=JSON.stringify([item.state,item.steer_turn_id,item.close_turn_id,item.can_send_message,generation]);
+      if(key!==context?.key){
+        clear();
+        context={key,generation,writable:!!item.can_send_message};
+        return read(context);
+      }
+      // A stream of state.changed events should not request the model catalog on every chunk.
+      clearTimeout(timer);
+      const delay=lastRead+1500-Date.now();
+      if(delay>0||loading)timer=setTimeout(read,Math.max(delay,400),context);
+      else read(context);
+    }
+    apply.onclick=async()=>{
+      const token=context;
+      if(!token||!valid(token)||apply.disabled||v.el.hidden)return;
+      const params={session_id,model:model.value,effort:effort.value,scope:scope.value,
+        idempotency_key:requestId(),expires_at_ms:Date.now()+120000};
+      if(temporary())params.expected_turn_id=settings.turn_id;
+      loading=null;
+      saving=true;
+      controls();
+      clearTimeout(timer);
+      let message='';
+      try{
+        const info=await call('info',{},3000);
+        if(!valid(token))return;
+        if(!info.paired||!matches(v.session,info)){
+          clear();
+          sync(true);
+          return;
+        }
+        const result=await call('sessions.model.set',params);
+        if(result.session_id!==session_id||result.status!=='applied')throw result.status==='expired'?'expired':'unknown';
+        if(valid(token))notice(temporary()?'已应用于本轮后续调用':'已更新会话模型设置');
+      }catch(code){
+        message=code==='busy'?'本轮已变化，请重新选择。':
+          ['unknown','timeout','connection','delivery_unknown'].includes(code)?'切换结果未确认，请核对当前设置。':explain(code);
+      }finally{
+        saving=false;
+        if(context)read(context,valid(token)?message:undefined);
+      }
+    };
+    return {update,clear,hold(value){held=value;controls()},saving:()=>saving};
+  }
+
   function pane(v){
     const {container,session}=v;
     const history=add(container,'div','history');
@@ -306,6 +462,7 @@ function chatController(){
     input.rows=2;
     input.setAttribute('aria-label','给 Codex 发消息');
     const row=add(composer,'div','row');
+    const picker=modelPicker(v,row);
     const hint=add(row,'span');
     const button=add(row,'button','primary');
     const arrow=icon('up');
@@ -342,6 +499,7 @@ function chatController(){
     v.endChat.onclick=()=>closeSession(current,session,v);
     function hold(value){
       held=value;
+      picker.hold(value);
       controls();
       renderVoice();
     }
@@ -558,6 +716,7 @@ function chatController(){
     function offline(code){
       if(v.agentPhase==='closed'&&code!=='different_station')return;
       current=undefined;
+      picker.clear();
       if(code==='different_station'){
         v.titleRetry=0;
         v.remoteTitle='';
@@ -589,6 +748,7 @@ function chatController(){
     async function update(item,force){
       if(!item)return offline('not_found');
       current=item;
+      picker.update(item);
       const version=generation;
       const waiting=item.state==='waiting';
       if(waiting&&!v.pending)session.wait=true;
@@ -635,7 +795,7 @@ function chatController(){
       }catch{return 'draft'}
       return send(text,{spoken:{take,startedAt,label:destination.turn?'已追加本轮':'已开始新一轮'}});
     }
-    return {input,history,resize,update,offline,retire,hold,current:()=>current,pauseQueue,sending:()=>busy,voiceTarget,sendVoice};
+    return {input,history,resize,update,offline,retire,hold,current:()=>current,pauseQueue,sending:()=>busy||picker.saving(),voiceTarget,sendVoice};
   }
   async function checkTitles(panes,info,records,version){
     if(!info.device_id||version!==generation)return;
